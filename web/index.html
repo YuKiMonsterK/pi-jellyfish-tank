@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pi 水母缸</title>
+  <link rel="stylesheet" href="style.css?v=tank-slosh">
+  <script type="module" src="tank.js?v=shared-tank-2"></script>
+</head>
+<body>
+  <main>
+    <h1>水母缸</h1>
+    <div class="tank">
+      <canvas width="240" height="112" aria-label="像素風電子水母缸"></canvas>
+    </div>
+    <div class="controls">
+      <div>
+        <label for="satiety">飽食度 <span id="value">—</span></label>
+        <meter id="satiety" min="0" max="100" value="0"></meter>
+      </div>
+      <button type="button" disabled>投餵</button>
+    </div>
+    <p role="status"></p>
+  </main>
+</body>
+</html>

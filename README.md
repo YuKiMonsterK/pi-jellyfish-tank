@@ -20,7 +20,7 @@
 - **Pi 上的 Nginx**：提供前端網頁、處理 HTTPS，並將 API 請求轉送至 Flask。
 - **Flask 與 SQLite**：管理日記、每日領取紀錄、飼料和水母狀態；SQLite 資料庫預計掛載在 Pi 的持久化資料夾，避免容器重建時遺失。
 - **AWS 中繼**：預計使用 AWS 公開入口和 TCP/TLS 直通，把外部瀏覽器的加密連線轉送到 Pi。日記資料庫仍在 Pi，但外網請求會經過 AWS；Pi 的 Nginx 才會終止瀏覽器的 HTTPS，AWS 不應終止這層 TLS。Pi 需要替公開網域設定並續期 HTTPS 憑證。反向隧道的具體工具和憑證更新方式仍待確認。
-- **背景模擬與瀏覽器畫面**：水母、飼料、水流和碰撞判定由 Pi 上唯一的模擬程序持續運作，不依賴是否有瀏覽器開啟。Canvas 負責繪圖；瀏覽器收到狀態與事件後在本機補間動畫，不逐幀傳送畫面。
+- **背景模擬與瀏覽器畫面**：Pi 上的單一模擬程序持續更新共用的外框位置、旋轉、水波、水流、水母姿態、飼料與碰撞。瀏覽器收到狀態後在本機補間，依照橫幅或直幅尺寸畫出 Canvas 2D 水面、水花、水草和像素角色。
 - **裝置配對**：規劃由使用者在家中建立一次性配對碼。配對碼應由安全隨機數產生、限時、單次使用並限制猜測次數；配對成功後以 HTTPS 保護的 `Secure`、`HttpOnly`、`SameSite` 裝置 session 登入，遺失裝置時可撤銷 session。
 - **日記日誌保護**：日記透過 POST 本文傳送，不放在網址或 query string；AWS 中繼只記錄必要的連線資訊，Nginx 和 Flask 不記錄日記本文、配對碼或 session token。
 
@@ -67,6 +67,10 @@
 
 ## 參考文獻
 
+- **水母翻身**：部分水母利用平衡囊感知重力，並主動調整游動姿態。魚缸中的翻身速度是為畫面設定的近似值。[水母游動型態研究，Nature Communications（2024）](https://www.nature.com/articles/s41467-024-49848-z)
+
+- **水母游動節奏**：參考 Hollowtide 在傘蓋收縮時向上推進的做法。本原型由 Python 計算每次收縮帶來的速度變化，再由 Canvas 2D 依同一個收縮進度繪製像素傘蓋。[Hollowtide 的水母實作（MIT）](https://github.com/Richman-Tan/hollowtide#jellyfish)
+- **外框旋轉、水面與水花**：參考 fluid-sim-games 的容器座標重力和撞壁泡沫，以及 water-waves-simulation 的波浪傳播與衰減。本原型以 Canvas 2D 繪製有慣性的重力水面、反彈浪頭和像素水花。[fluid-sim-games](https://github.com/UlrikSandberg/fluid-sim-games#3d-sandbox-scene) · [water-waves-simulation（MIT）](https://github.com/Azzy380/water-waves-simulation)
 - **Nginx TCP 中繼**：[ngx_stream_proxy_module](https://nginx.org/en/docs/stream/ngx_stream_proxy_module.html)
 - **Nginx 請求日誌**：[ngx_http_log_module](https://nginx.org/en/docs/http/ngx_http_log_module.html)
 - **AWS 設備隧道**：[AWS IoT Secure Tunneling](https://docs.aws.amazon.com/iot/latest/developerguide/secure-tunneling-what-is.html)（作為隧道模式參考；是否採用該服務待評估）

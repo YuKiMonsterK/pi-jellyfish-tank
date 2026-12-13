@@ -1,0 +1,185 @@
+export function createRenderer(canvas, water) {
+  const ctx = canvas.getContext("2d");
+  const jellySprite = document.createElement("canvas");
+  jellySprite.width = 104;
+  jellySprite.height = 88;
+  const jellyCtx = jellySprite.getContext("2d");
+
+  const cap = [
+    ".........OOOOOO.........",
+    "......OOOPPPPPPOOO......",
+    "....OOPHHPPPPPPPPPOO....",
+    "...OPPHHPPPPPPPPPPPPO...",
+    "..OPPHHPPPPPPPPPPPPPPO..",
+    ".OPPHPPPPPPPPPPPPPPPPPO.",
+    ".OPPPPPPPPPPPPPPPPPPPPO.",
+    "OPPPPPDDPPPPPPDDPPPPPPPO",
+    "OPPPPPDDPPPPPPDDPPPPPPPO",
+    ".OPPPPPPPPPPPPPPPPPPPPO.",
+    "..OOOOOOOOOOOOOOOOOOOO..",
+  ];
+  const colors = { O: "#594786", P: "#d99ae8", H: "#ffe4ff", D: "#442b61", T: "#a06abf" };
+
+  function drawSurface(height, now) {
+    pixel(0, 0, canvas.width, height, "#cdf2fa");
+    for (let y = 0; y < height; y += 2) {
+      let start = 0;
+      let color = "";
+      for (let x = 0; x < canvas.width; x += 2) {
+        const depth = water.waterDepth(x + 1, y + 1);
+        let next = "";
+        if (depth >= 0) {
+          next = depth < 2 ? "#428eb7" : "#a6e1f5";
+          if (depth >= 2 && depth < 16) {
+            const u = water.tangentAt(x, y);
+            const side = u < 0 ? 0 : 1;
+            const contact = water.wallContact[side];
+            const wash = contact ? water.wallWash[side] * Math.exp(-Math.abs(u - contact.u) / 30) : 0;
+            const foam = 3 + wash * (10 + 4 * Math.sin(u * 0.5 - now * 17));
+            if (depth < foam) next = "#e5faff";
+            else if (depth < foam + wash * 3) next = "#74bcdc";
+          }
+        }
+        if (next !== color) {
+          if (color) pixel(start, y, x - start, 2, color);
+          start = x;
+          color = next;
+        }
+      }
+      if (color) pixel(start, y, canvas.width - start, 2, color);
+    }
+  }
+
+  function pixel(x, y, width, height, color) {
+    ctx.fillStyle = color;
+    ctx.fillRect(Math.round(x), Math.round(y), width, height);
+  }
+
+  function drawTracers() {
+    for (const tracer of water.tracers) {
+      const x = tracer.x + tracer.driftX;
+      const y = tracer.y + tracer.driftY;
+      if (water.waterDepth(x, y) < 6) continue;
+      if (!tracer.line) {
+        pixel(x, y, 2, 2, "#d6f3fc");
+        continue;
+      }
+      const speed = Math.hypot(tracer.vx, tracer.vy);
+      const lean = Math.min(1, speed / 15);
+      const vx = 1 - lean + Math.abs(tracer.vx) / Math.max(1, speed) * lean;
+      const vy = tracer.vy / Math.max(1, speed) * lean * (tracer.vx < 0 ? -1 : 1);
+      const segment = tracer.length / 3;
+      for (let i = -1; i <= 1; i++) {
+        const sx = x + segment * i * vx;
+        const sy = y + segment * i * vy;
+        if (water.waterDepth(sx, sy) >= 5) {
+          pixel(sx - Math.max(1, segment * vx) / 2, sy, Math.max(1, Math.round(segment * vx)), 1, "#bfeaf8");
+        }
+      }
+    }
+  }
+
+  function drawJelly(jelly, paint) {
+    const contraction = jelly.contraction;
+    const sink = Math.min(1, Math.max(0, jelly.vy / 11));
+    const capWidth = 2 * Math.round((13 - contraction * 3 + sink * 0.6) * (1 - water.pressure * 0.30));
+    const height = Math.round((11 + contraction * 6 - sink * 2) * (1 - water.pressure * 0.45));
+    const base = Math.round(jelly.y + height / 3);
+    const center = jelly.x + water.push * 4;
+    const drift = -jelly.trailX * 0.42 + water.push * 15;
+    const sway = Math.min(2.4, Math.hypot(jelly.trailX, jelly.vy) * 0.14) + water.pressure * 2;
+
+    for (let strand = 0; strand < 4; strand++) {
+      const root = center + (strand - 1.5) * capWidth / 6;
+      const length = Math.round((11 + contraction * 6 - sink * 3 + (strand % 2) * 2) * (1 - water.pressure * 0.20));
+      let previousX = Math.round(root);
+      for (let step = 0; step <= length; step++) {
+        const depth = step / length;
+        const wave = Math.sin(jelly.distance / 6 - depth * 4 + strand * 0.9);
+        const x = Math.round(root + depth * depth * (drift + wave * sway));
+        paint(Math.min(previousX, x), base - 1 + step, Math.abs(x - previousX) + 2, 2, colors.T);
+        previousX = x;
+      }
+    }
+
+    for (let y = 0; y < height; y++) {
+      const row = cap[Math.floor((y + 0.5) * cap.length / height)];
+      const left = Math.round(center - capWidth / 2 + water.push * 6 * (1 - (y + 1) / height));
+      for (let x = 0; x < capWidth; x++) {
+        const color = colors[row[Math.floor((x + 0.5) * row.length / capWidth)]];
+        if (color) paint(left + x, base - height + y, 1, 1, color);
+      }
+    }
+  }
+
+  function drawRotatingJelly(jelly, x, y) {
+    const centerX = jellySprite.width / 2;
+    const centerY = 34;
+    jellyCtx.clearRect(0, 0, jellySprite.width, jellySprite.height);
+    drawJelly({ ...jelly, x: centerX, y: centerY }, (px, py, w, h, color) => {
+      jellyCtx.fillStyle = color;
+      jellyCtx.fillRect(Math.round(px), Math.round(py), w, h);
+    });
+    ctx.save();
+    ctx.translate(Math.round(x), Math.round(y));
+    ctx.rotate(jelly.angle);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(jellySprite, -centerX, -centerY);
+    ctx.restore();
+  }
+
+  function drawPlants(bottom, jelly, flow, now, portrait) {
+    const plants = [[58, 21], [74, 14], [120, 12], [163, 19], [184, 25]];
+    const depthOffset = portrait ? 28 : 0;
+    for (const [root, size] of plants) {
+      const height = size + (portrait ? 12 : 0);
+      const wake = jelly ? Math.exp(-Math.hypot(root - jelly.x, bottom - height - jelly.y - depthOffset) / 40) : 0;
+      const sway = flow.x * 0.24 + water.push * 9 + (jelly?.trailX ?? 0) * wake * 0.45;
+      const lift = (flow.y * 0.1 + (jelly?.vy ?? 0) * wake * 0.5);
+      let lastX = root;
+      for (let level = 0; level <= height; level += 2) {
+        const ratio = level / height;
+        const ripple = Math.sin(now * 3 + root / 12 - ratio * 3) * (1 + wake * 2);
+        const x = Math.round(root + (sway + ripple) * ratio);
+        const y = bottom - level + lift * ratio;
+        pixel(Math.min(lastX, x), y, Math.abs(lastX - x) + 2, 3, "#247d74");
+        if (level % 6 === 2) {
+          const side = level % 12 === 2 ? -1 : 1;
+          pixel(x + (side < 0 ? -4 : 1), y - 2, 5, 2, "#55ad89");
+          pixel(x + side * 4, y - 3, 2, 2, "#75c69b");
+        }
+        lastX = x;
+      }
+    }
+  }
+
+  function draw(state, pose, now, portrait) {
+    const height = canvas.height;
+    const flow = state?.flow ?? { x: 0, y: 0 };
+    drawSurface(height, now);
+    drawTracers();
+    for (const drop of water.droplets) {
+      const x = drop.x - drop.size / 2;
+      pixel(x, drop.y, drop.size, drop.size, "#3e91bd");
+      if (drop.size > 1) pixel(x, drop.y, drop.size - 1, 1, "#f0fcff");
+    }
+    ctx.save();
+    const sceneX = (canvas.width - 240) / 2;
+    ctx.translate(sceneX, 0);
+    pixel(0, height - 6, 240, 6, "#75bbdf");
+    drawPlants(height - 5, pose, flow, now, portrait);
+    if (state) {
+      const sceneY = portrait ? 28 : 0;
+      ctx.translate(0, sceneY);
+      for (const pellet of state.food) {
+        pixel(pellet.x - 2, pellet.y - 2, 5, 5, "#925234");
+        pixel(pellet.x - 1, pellet.y - 1, 2, 2, "#ffe07b");
+      }
+      const dip = Math.max(0, 8 - water.waterDepth(pose.x + sceneX, pose.y + sceneY));
+      drawRotatingJelly(pose, pose.x + dip * water.gravity.x, pose.y + dip * water.gravity.y);
+    }
+    ctx.restore();
+  }
+
+  return draw;
+}

@@ -1,0 +1,46 @@
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: #101e47;
+  color: #fff0b5;
+  font: 700 1rem monospace;
+}
+
+main { width: min(100%, 640px); }
+h1 { margin: 0 0 20px; letter-spacing: .16em; }
+
+.tank {
+  --tank-x: 0px;
+  --tank-y: 0px;
+  --tank-angle: 0rad;
+  position: relative;
+  transform: translate(var(--tank-x), var(--tank-y)) rotate(var(--tank-angle));
+  background: #f5c644;
+  padding: 12px;
+  border: 4px solid #402e31;
+  box-shadow: inset 4px 4px #ffea83, inset -4px -4px #bd792e, 6px 6px #08112e;
+  clip-path: polygon(8px 0, calc(100% - 8px) 0, calc(100% - 8px) 4px, 100% 4px, 100% calc(100% - 4px), calc(100% - 8px) calc(100% - 4px), calc(100% - 8px) 100%, 8px 100%, 8px calc(100% - 4px), 0 calc(100% - 4px), 0 4px, 8px 4px);
+}
+
+canvas { display: block; width: 100%; aspect-ratio: 240 / 112; background: #a6e1f5; image-rendering: pixelated; }
+@media (hover: hover) and (pointer: fine) {
+  .tank { cursor: grab; user-select: none; }
+  .tank.is-dragging, .tank.is-dragging canvas { cursor: grabbing; }
+  .tank canvas { cursor: default; }
+}
+
+@media (max-width: 600px) {
+  body { padding: 18px; }
+  main { width: min(100%, 340px); }
+  canvas { aspect-ratio: 168 / 176; }
+}
+.controls { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-top: 20px; }
+meter { display: block; width: min(36vw, 180px); height: 18px; }
+button { background: #f5c644; color: #161f41; border: 3px solid #08112e; box-shadow: 4px 4px #08112e; padding: 10px 20px; font: inherit; cursor: pointer; }
+button:disabled { opacity: .65; cursor: default; }
+p { min-height: 1.5em; }
