@@ -12,6 +12,8 @@ services:
   simulation:
     image: python:3.13-slim
     command: ["python", "-u", "/app/simulation.py"]
+    environment:
+      - TZ=${TZ:-CST-8}
     volumes:
       - ./simulation.py:/app/simulation.py:ro
       - ./data:/data

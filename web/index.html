@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pi 水母缸</title>
-  <link rel="stylesheet" href="style.css?v=tank-slosh">
-  <script type="module" src="tank.js?v=shared-tank-2"></script>
+  <link rel="stylesheet" href="style.css?v=diary-1">
+  <script type="module" src="tank.js?v=diary-1"></script>
 </head>
 <body>
   <main>
@@ -18,9 +18,38 @@
         <label for="satiety">飽食度 <span id="value">—</span></label>
         <meter id="satiety" min="0" max="100" value="0"></meter>
       </div>
-      <button type="button" disabled>投餵</button>
+      <div id="daily-feed-status" class="feed-badge">今日飼料：讀取中</div>
     </div>
-    <p role="status"></p>
+    <p id="tank-status" role="status"></p>
+
+    <section class="diary-panel" aria-labelledby="diary-heading">
+      <h2 id="diary-heading">每日日記與店主櫃台</h2>
+      <p class="diary-hint">依本地日期每天寫一篇日記，即可從投餵口領取一份飼料（不評分內容或情緒）。</p>
+
+      <form id="diary-form">
+        <label for="diary-input">寫給今天的日記</label>
+        <textarea
+          id="diary-input"
+          rows="3"
+          maxlength="4000"
+          placeholder="寫下今天發生的事，送出後領取今日飼料…"
+        ></textarea>
+        <div class="diary-actions">
+          <span id="diary-count" class="diary-count">0 / 4000</span>
+          <button type="submit" id="diary-submit" disabled>送出日記並領取飼料</button>
+        </div>
+      </form>
+
+      <div class="shopkeeper-box" aria-live="polite">
+        <span class="shopkeeper-label">店主</span>
+        <p id="shopkeeper-reply">寫好今天的日記送出後，我會幫你打開投餵口放下一份飼料。</p>
+      </div>
+
+      <div class="diary-history">
+        <h3>日記紀錄</h3>
+        <ul id="diary-list"></ul>
+      </div>
+    </section>
   </main>
 </body>
 </html>

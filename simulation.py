@@ -1,13 +1,28 @@
 import json
 import math
+import os
 import sqlite3
 import threading
 import time
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlparse
 
 lock = threading.Lock()
-data_dir = Path("/data")
+
+
+def resolve_data_dir():
+    configured = os.environ.get("TANK_DATA_DIR")
+    if configured:
+        return Path(configured)
+    docker_data = Path("/data")
+    if docker_data.exists() or Path("/.dockerenv").exists():
+        return docker_data
+    return Path(__file__).resolve().parent / "data"
+
+
+data_dir = resolve_data_dir()
 state = {"food": [], "satiety": 0, "eaten": 0, "jelly": {"x": 120, "y": 66}}
 elapsed = 0.0
 current = {"x": 0.0, "y": 0.0}
@@ -17,8 +32,17 @@ pulse_seconds = 3.0
 contract_seconds = 0.6
 pulse_strength = 1.4
 food_speed = 16.0
+feeder_x = 120
 food_start_y = 9
 food_floor_y = 86
+max_diary_length = 4000
+max_diary_body_bytes = 24576
+shopkeeper_reply_claimed = "店主收到今天的日記了。已為你從投餵口放下一份飼料，水母正在游過去。"
+shopkeeper_reply_already_claimed = "店主收到這篇日記了。今天的飼料已經領過囉，每天依本地日期最多領取一份，明天再來領取吧！"
+
+
+def local_now():
+    return datetime.now().astimezone()
 
 
 class WaterWaves:
@@ -185,28 +209,175 @@ def aim_food(phase):
     return {"x": swimming_pose(phase + latest)["x"], "y": food_start_y}
 
 
+def upsert_tank(database, next_state, phase):
+    database.execute(
+        "INSERT OR REPLACE INTO tank (id, state, phase) VALUES (1, ?, ?)",
+        (json.dumps(next_state), phase),
+    )
+
+
 def save(database, next_state, phase):
     with database:
-        database.execute(
-            "INSERT OR REPLACE INTO tank (id, state, phase) VALUES (1, ?, ?)",
-            (json.dumps(next_state), phase),
-        )
+        upsert_tank(database, next_state, phase)
 
 
 def load():
     data_dir.mkdir(exist_ok=True)
-    database = sqlite3.connect(data_dir / "tank.sqlite3", check_same_thread=False)
-    database.execute(
-        "CREATE TABLE IF NOT EXISTS tank (id INTEGER PRIMARY KEY, state TEXT NOT NULL, phase REAL NOT NULL)"
+    database = sqlite3.connect(
+        data_dir / "tank.sqlite3",
+        check_same_thread=False
     )
-    row = database.execute("SELECT state, phase FROM tank WHERE id = 1").fetchone()
+
+    database.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tank (
+            id INTEGER PRIMARY KEY,
+            state TEXT NOT NULL,
+            phase REAL NOT NULL
+        )
+        """
+    )
+
+    database.execute(
+        """
+        CREATE TABLE IF NOT EXISTS feeding_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            fed_at TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT '等待食用',
+            eaten_at TEXT
+        )
+        """
+    )
+
+    database.execute(
+        """
+        CREATE TABLE IF NOT EXISTS diary_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            entry_date TEXT NOT NULL,
+            content TEXT NOT NULL,
+            shopkeeper_reply TEXT NOT NULL,
+            reward_claimed INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+
+    database.execute(
+        """
+        CREATE TABLE IF NOT EXISTS daily_claims (
+            claim_date TEXT PRIMARY KEY,
+            diary_id INTEGER NOT NULL,
+            feeding_id INTEGER,
+            claimed_at TEXT NOT NULL
+        )
+        """
+    )
+
+    row = database.execute(
+        "SELECT state, phase FROM tank WHERE id = 1"
+    ).fetchone()
+
     if row is not None:
         return database, json.loads(row[0]), row[1]
 
     seed = data_dir / "initial-state.json"
     initial_state = json.loads(seed.read_text()) if seed.exists() else state
     save(database, initial_state, 0.0)
+
     return database, initial_state, 0.0
+
+
+def daily_feed_status(database, today=None):
+    target_date = today or local_now().date().isoformat()
+    row = database.execute(
+        "SELECT claimed_at FROM daily_claims WHERE claim_date = ?",
+        (target_date,),
+    ).fetchone()
+    return {
+        "date": target_date,
+        "claimed": row is not None,
+        "claimedAt": row[0] if row is not None else None,
+    }
+
+
+def list_diary_entries(database, limit=50):
+    rows = database.execute(
+        """
+        SELECT id, entry_date, content, shopkeeper_reply, reward_claimed, created_at
+        FROM diary_entries
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return [
+        {
+            "id": row[0],
+            "date": row[1],
+            "content": row[2],
+            "shopkeeperReply": row[3],
+            "rewardClaimed": bool(row[4]),
+            "createdAt": row[5],
+        }
+        for row in rows
+    ]
+
+
+def submit_diary_entry(database, content):
+    now = local_now()
+    today = now.date().isoformat()
+    now_iso = now.isoformat(timespec="seconds")
+    next_state = None
+    with database:
+        existing_claim = database.execute(
+            "SELECT claimed_at FROM daily_claims WHERE claim_date = ?",
+            (today,),
+        ).fetchone()
+        reward_claimed = existing_claim is None
+        reply = shopkeeper_reply_claimed if reward_claimed else shopkeeper_reply_already_claimed
+        diary_cursor = database.execute(
+            """
+            INSERT INTO diary_entries (entry_date, content, shopkeeper_reply, reward_claimed, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (today, content, reply, int(reward_claimed), now_iso),
+        )
+        diary_id = diary_cursor.lastrowid
+        if reward_claimed:
+            feed_cursor = database.execute(
+                """
+                INSERT INTO feeding_history (fed_at, status)
+                VALUES (?, ?)
+                """,
+                (now_iso, "等待食用"),
+            )
+            feeding_id = feed_cursor.lastrowid
+            database.execute(
+                """
+                INSERT INTO daily_claims (claim_date, diary_id, feeding_id, claimed_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (today, diary_id, feeding_id, now_iso),
+            )
+            pellet = {
+                "x": feeder_x,
+                "y": food_start_y,
+                "drop_x": aim_food(elapsed)["x"],
+                "feeding_id": feeding_id,
+            }
+            next_state = {**state, "food": [*state["food"], pellet]}
+            upsert_tank(database, next_state, elapsed)
+    if next_state is not None:
+        state.update(next_state)
+    entry = {
+        "id": diary_id,
+        "date": today,
+        "content": content,
+        "shopkeeperReply": reply,
+        "rewardClaimed": reward_claimed,
+        "createdAt": now_iso,
+    }
+    return entry, reward_claimed, daily_feed_status(database, today)
 
 
 def simulate():
@@ -230,22 +401,35 @@ def simulate():
             righting = math.remainder(-water_waves.gravity_angle - previous_angle, math.tau)
             jelly["angle"] = math.remainder(previous_angle + righting * (1 - math.exp(-step * 2.2)), math.tau)
             state["jelly"] = jelly
-            food = state["food"]
+            remaining_food = list(state["food"])
             consumed = False
-            for pellet in food[:]:
+            for pellet in list(remaining_food):
                 pellet.setdefault("drop_x", pellet["x"])
-                return_speed = (pellet["drop_x"] - pellet["x"]) * 0.7
+                return_speed = (pellet["drop_x"] - pellet["x"]) * 0.9
                 pellet["x"] = max(52, min(188, pellet["x"] + (return_speed + current["x"] * 0.36) * step))
                 pellet["y"] = max(food_start_y, min(
                     food_floor_y, pellet["y"] + (food_speed + current["y"] * 0.18) * step
                 ))
                 if math.hypot(pellet["x"] - jelly["x"], pellet["y"] - jelly["y"]) < 12:
+                    remaining_food = [item for item in remaining_food if item is not pellet]
                     next_state = {
                         **state,
-                        "food": [item for item in food if item is not pellet],
+                        "food": remaining_food,
                         "satiety": min(100, state["satiety"] + 20),
                         "eaten": state["eaten"] + 1,
                     }
+                    feeding_id = pellet.get("feeding_id")
+                    if feeding_id is not None:
+                        eaten_at = local_now().isoformat(timespec="seconds")
+                        with database:
+                            database.execute(
+                                """
+                                UPDATE feeding_history
+                                SET status = ?, eaten_at = ?
+                                WHERE id = ?
+                                """,
+                                ("已食用", eaten_at, feeding_id),
+                            )
                     save(database, next_state, elapsed)
                     state.update(next_state)
                     consumed = True
@@ -259,6 +443,10 @@ def simulate():
 
 
 class Handler(BaseHTTPRequestHandler):
+    def log_request(self, code="-", size="-"):
+        path = urlparse(self.path).path
+        self.log_message('"%s %s" %s %s', self.command, path, str(code), str(size))
+
     def reply(self, status, data):
         body = json.dumps(data, separators=(",", ":")).encode()
         self.send_response(status)
@@ -269,34 +457,75 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path != "/api/state":
-            self.reply(404, {})
+        path = urlparse(self.path).path
+        if path == "/api/state":
+            with lock:
+                snapshot = {
+                    **state,
+                    "flow": {axis: round(speed, 3) for axis, speed in current.items()},
+                    "wave": water_waves.snapshot(),
+                    "frame": tank_frame.snapshot(),
+                    "jelly": state["jelly"].copy(),
+                    "food": [pellet.copy() for pellet in state["food"]],
+                    "dailyFeed": daily_feed_status(database),
+                }
+            self.reply(200, snapshot)
             return
-        with lock:
-            snapshot = {
-                **state,
-                "flow": {axis: round(speed, 3) for axis, speed in current.items()},
-                "wave": water_waves.snapshot(),
-                "frame": tank_frame.snapshot(),
-                "jelly": state["jelly"].copy(),
-                "food": [pellet.copy() for pellet in state["food"]],
-            }
-        self.reply(200, snapshot)
+        if path == "/api/diary":
+            with lock:
+                payload = {
+                    "dailyFeed": daily_feed_status(database),
+                    "entries": list_diary_entries(database),
+                }
+            self.reply(200, payload)
+            return
+        self.reply(404, {})
 
     def do_POST(self):
-        if self.path == "/api/current":
+        parsed = urlparse(self.path)
+        path = parsed.path
+        if path == "/api/current":
             self.adjust_current()
             return
-        if self.path != "/api/feed":
-            self.reply(404, {})
+        if path == "/api/diary":
+            self.submit_diary(parsed.query)
             return
+        if path == "/api/feed":
+            self.reply(403, {"error": "請透過送出每日日記領取飼料"})
+            return
+        self.reply(404, {})
+
+    def submit_diary(self, query):
+        if query:
+            self.reply(400, {"error": "日記內容請放在 POST 本文，不可放在網址參數中"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= max_diary_body_bytes:
+                raise ValueError
+            payload = json.loads(self.rfile.read(length))
+            if not isinstance(payload, dict) or not isinstance(payload.get("content"), str):
+                raise ValueError
+        except (ValueError, TypeError, json.JSONDecodeError):
+            self.reply(400, {"error": "日記格式無效"})
+            return
+
+        content = payload["content"].strip()
+        if not content:
+            self.reply(400, {"error": "請先寫一點日記內容再送出"})
+            return
+        if len(content) > max_diary_length:
+            self.reply(400, {"error": f"日記內容請控制在 {max_diary_length} 字以內"})
+            return
+
         with lock:
-            placed = not state["food"]
-            if placed:
-                next_state = {**state, "food": [aim_food(elapsed)]}
-                save(database, next_state, elapsed)
-                state.update(next_state)
-        self.reply(201 if placed else 409, {"placed": placed})
+            entry, reward_claimed, daily_feed = submit_diary_entry(database, content)
+        self.reply(201, {
+            "entry": entry,
+            "rewardClaimed": reward_claimed,
+            "dailyFeed": daily_feed,
+        })
+
 
     def adjust_current(self):
         try:

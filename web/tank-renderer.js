@@ -153,6 +153,20 @@ export function createRenderer(canvas, water) {
     }
   }
 
+  function drawFeeder(x, sceneY, dispensing) {
+    const top = -sceneY;
+    const bodyHeight = Math.max(6, 6 + sceneY);
+    pixel(x - 9, top, 18, bodyHeight, "#402e31");
+    pixel(x - 7, top, 14, bodyHeight - 2, "#f5c644");
+    pixel(x - 7, top, 2, bodyHeight - 2, "#ffea83");
+    pixel(x + 5, top, 2, bodyHeight - 2, "#bd792e");
+    pixel(x - 2, 1, 4, 2, dispensing ? "#ffe07b" : "#428eb7");
+
+    pixel(x - 6, 5, 12, 4, "#402e31");
+    pixel(x - 4, 5, 8, 3, "#bd792e");
+    pixel(x - 2, 7, 4, 2, dispensing ? "#ffe07b" : "#161f41");
+  }
+
   function draw(state, pose, now, portrait) {
     const height = canvas.height;
     const flow = state?.flow ?? { x: 0, y: 0 };
@@ -168,15 +182,19 @@ export function createRenderer(canvas, water) {
     ctx.translate(sceneX, 0);
     pixel(0, height - 6, 240, 6, "#75bbdf");
     drawPlants(height - 5, pose, flow, now, portrait);
+    const sceneY = portrait ? 28 : 0;
+    ctx.translate(0, sceneY);
     if (state) {
-      const sceneY = portrait ? 28 : 0;
-      ctx.translate(0, sceneY);
       for (const pellet of state.food) {
         pixel(pellet.x - 2, pellet.y - 2, 5, 5, "#925234");
         pixel(pellet.x - 1, pellet.y - 1, 2, 2, "#ffe07b");
       }
+      const dispensing = state.food.some(pellet => pellet.y < 16);
+      drawFeeder(120, sceneY, dispensing);
       const dip = Math.max(0, 8 - water.waterDepth(pose.x + sceneX, pose.y + sceneY));
       drawRotatingJelly(pose, pose.x + dip * water.gravity.x, pose.y + dip * water.gravity.y);
+    } else {
+      drawFeeder(120, sceneY, false);
     }
     ctx.restore();
   }
