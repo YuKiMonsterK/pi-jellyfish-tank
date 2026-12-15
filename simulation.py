@@ -619,7 +619,7 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         if path not in {"/api/session", "/api/state", "/api/diary"}:
-            if path in {"/", "/index.html", "/tank.js", "/tank-frame.js", "/tank-renderer.js", "/tank-water.js", "/style.css"}:
+            if path in {"/", "/index.html", "/tank.js", "/tank-frame.js", "/tank-motion.js", "/tank-renderer.js", "/tank-water.js", "/style.css", "/tank-pixel-ui.woff2", "/Cubic_11.ttf"}:
                 super().do_GET()
             else:
                 self.reply(404, {})

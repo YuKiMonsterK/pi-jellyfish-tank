@@ -16,7 +16,6 @@ export function createFrameController(tank, postCurrent, stirWater) {
   function render() {
     tank.style.setProperty("--tank-x", view.x * innerWidth + "px");
     tank.style.setProperty("--tank-y", view.y * innerHeight + "px");
-    tank.style.setProperty("--tank-angle", view.angle + "rad");
   }
 
   function flush(now) {
@@ -82,9 +81,7 @@ export function createFrameController(tank, postCurrent, stirWater) {
     const bounds = tank.getBoundingClientRect();
     const x = event.clientX - (bounds.left + bounds.width / 2);
     const y = event.clientY - (bounds.top + bounds.height / 2);
-    const localX = x * Math.cos(view.angle) + y * Math.sin(view.angle);
-    const localY = y * Math.cos(view.angle) - x * Math.sin(view.angle);
-    if (Math.abs(localX) > tank.clientWidth / 2 || Math.abs(localY) > tank.clientHeight / 2) return;
+    if (Math.abs(x) > tank.clientWidth / 2 || Math.abs(y) > tank.clientHeight / 2) return;
     view.spin = 0;
     drag = {
       id: event.pointerId,
@@ -139,12 +136,16 @@ export function createFrameController(tank, postCurrent, stirWater) {
     const id = drag.id;
     drag = undefined;
     tank.classList.remove("is-dragging");
-    if (tank.hasPointerCapture(id)) tank.releasePointerCapture(id);
+    if (id !== null && tank.hasPointerCapture(id)) tank.releasePointerCapture(id);
   }
 
   function endDrag(event) {
     if (drag?.id !== event.pointerId) return;
     const heldStill = event.timeStamp - drag.time > 100 || event.type !== "pointerup";
+    releaseDrag(heldStill);
+  }
+
+  function releaseDrag(heldStill) {
     release = {
       ...view,
       owner,
@@ -159,8 +160,30 @@ export function createFrameController(tank, postCurrent, stirWater) {
     flush(performance.now());
   }
 
+  function moveWithSensor(angle, force, lift, now) {
+    if (release || (drag && drag.id !== null) || (sharedFrame?.owner && sharedFrame.owner !== owner)) return;
+    if (!drag) {
+      if (Math.abs(angle) < 0.025 && Math.abs(force) < 3 && Math.abs(lift) < 3) return;
+      drag = { id: null, time: now, vx: 0, vy: 0 };
+      localReturn = undefined;
+    }
+    const turn = angle - view.angle;
+    view.spin = clamp(turn / Math.max(0.016, (now - drag.time) / 1000), 15);
+    view.angle = angle;
+    drag.time = now;
+    input.force += force;
+    input.lift += lift;
+    input.x += force / 22;
+    input.y += lift / 10;
+    stirWater(force, lift);
+    flush(now);
+  }
+
   window.addEventListener("pointerup", endDrag);
   window.addEventListener("pointercancel", endDrag);
   tank.addEventListener("lostpointercapture", endDrag);
-  return { update };
+  return {
+    update, moveWithSensor,
+    releaseSensor() { if (drag?.id === null) releaseDrag(true); },
+  };
 }

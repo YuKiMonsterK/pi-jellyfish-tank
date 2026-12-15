@@ -19,9 +19,8 @@ h3 { margin: 0 0 10px; font-size: .95rem; color: #ffea83; }
 .tank {
   --tank-x: 0px;
   --tank-y: 0px;
-  --tank-angle: 0rad;
   position: relative;
-  transform: translate(var(--tank-x), var(--tank-y)) rotate(var(--tank-angle));
+  transform: translate(var(--tank-x), var(--tank-y));
   background: #f5c644;
   padding: 12px;
   border: 4px solid #402e31;
@@ -47,12 +46,17 @@ button:disabled { opacity: .65; cursor: default; }
 #tank-status { min-height: 1.5em; margin: 10px 0 0; color: #a6e1f5; }
 #tank-status.is-warning { color: #ff7a80; font-weight: 900; }
 @font-face {
+  font-family: "Tank Pixel UI";
+  src: url("tank-pixel-ui.woff2") format("woff2");
+  font-display: swap;
+}
+@font-face {
   font-family: "Cubic 11";
   src: url("Cubic_11.ttf") format("truetype");
   font-display: swap;
 }
 h1, h2, h3, button, #tank-status.is-warning {
-  font-family: "Cubic 11", monospace;
+  font-family: "Tank Pixel UI", "Cubic 11", monospace;
 }
 #tank-status.is-warning {
   font-size: clamp(26px, 6vw, 38px);

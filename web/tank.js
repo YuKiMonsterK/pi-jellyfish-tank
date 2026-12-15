@@ -1,4 +1,5 @@
-import { createFrameController } from "./tank-frame.js?v=frame-return";
+import { createFrameController } from "./tank-frame.js?v=auto-motion";
+import { setupPhoneMotion } from "./tank-motion.js?v=auto-motion";
 import { createWater } from "./tank-water.js?v=local-waves";
 import { createRenderer } from "./tank-renderer.js?v=shake-recovery";
 
@@ -34,6 +35,7 @@ const noFlow = { x: 0, y: 0 };
 
 const water = createWater(canvas);
 const frame = createFrameController(document.querySelector(".tank"), postCurrent, water.stir);
+const motion = setupPhoneMotion(document.querySelector("#motion-toggle"), frame);
 const draw = createRenderer(canvas, water);
 
 async function tankRequest(path, options = {}) {
@@ -351,6 +353,7 @@ async function start() {
     resizeTank();
     requestAnimationFrame(animate);
     refresh();
+    motion.enable();
   } catch {
     accountPanel.hidden = false;
     accountStatus.textContent = "無法連到水母缸，請稍後再試。";
