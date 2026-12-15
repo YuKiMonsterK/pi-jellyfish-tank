@@ -1,9 +1,10 @@
 import { createFrameController } from "./tank-frame.js?v=shared-tank";
 import { createWater } from "./tank-water.js?v=shared-tank-2";
-import { createRenderer } from "./tank-renderer.js?v=diary-1";
+import { createRenderer } from "./tank-renderer.js?v=shake-recovery";
 
 const canvas = document.querySelector("canvas");
 const status = document.querySelector("#tank-status");
+const rebirth = document.querySelector("#rebirth");
 const meter = document.querySelector("meter");
 const value = document.querySelector("#value");
 const feedStatus = document.querySelector("#daily-feed-status");
@@ -14,6 +15,12 @@ const diarySubmit = document.querySelector("#diary-submit");
 const shopkeeperReply = document.querySelector("#shopkeeper-reply");
 const diaryList = document.querySelector("#diary-list");
 const narrowScreen = matchMedia("(max-width: 600px)");
+const accountPanel = document.querySelector("#account-panel");
+const accountForm = document.querySelector("#account-form");
+const accountStatus = document.querySelector("#account-status");
+const privateTank = document.querySelector("#private-tank");
+const logout = document.querySelector("#logout");
+let username;
 
 let latestState;
 let pose;
@@ -29,6 +36,19 @@ const frame = createFrameController(document.querySelector(".tank"), postCurrent
 const water = createWater(canvas);
 const draw = createRenderer(canvas, water);
 
+async function tankRequest(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    headers: { ...options.headers, "X-Tank-Account": username },
+  });
+  if (response.status === 401) {
+    privateTank.hidden = true;
+    window.location.reload();
+    throw new Error("Account changed");
+  }
+  return response;
+}
+
 function resizeTank() {
   canvas.width = narrowScreen.matches ? 168 : 240;
   canvas.height = narrowScreen.matches ? 176 : 112;
@@ -36,7 +56,7 @@ function resizeTank() {
 }
 
 function postCurrent(impulse) {
-  return fetch("/api/current", {
+  return tankRequest("/api/current", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(impulse),
@@ -107,7 +127,7 @@ function renderDiaryEntries(entries) {
 
 async function loadDiary() {
   try {
-    const response = await fetch("/api/diary");
+    const response = await tankRequest("/api/diary");
     if (!response.ok) throw new Error();
     const data = await response.json();
     updateFeedUI(data.dailyFeed);
@@ -155,15 +175,22 @@ function animate(now) {
   requestAnimationFrame(animate);
 }
 
+let rebirthing = false;
 async function refresh() {
   try {
-    const response = await fetch("/api/state");
+    const response = await tankRequest("/api/state");
     if (!response.ok) throw new Error();
     const state = await response.json();
+    state.receivedAt = performance.now() / 1000;
+    if (latestState?.jelly.broken && !state.jelly.broken) pose = undefined;
     latestState = state;
     connected = true;
     meter.value = state.satiety;
     value.textContent = state.satiety + " / 100";
+    const burst = state.bursts?.at(-1);
+    const crushing = Boolean(state.jelly.broken && burst && burst.age < (burst.crushSeconds ?? 0.28));
+    rebirth.hidden = !state.jelly.broken || crushing;
+    rebirth.disabled = rebirthing;
     updateFeedUI(state.dailyFeed);
 
     const nextFeedKey = `${state.dailyFeed?.date ?? ""}:${Boolean(state.dailyFeed?.claimed)}`;
@@ -172,7 +199,12 @@ async function refresh() {
       loadDiary();
     }
 
-    if (state.food.length > 0) {
+    status.classList.toggle("is-warning", crushing);
+    if (crushing) {
+      status.textContent = "阿巴，撒呦那啦！";
+    } else if (state.food.some(pellet => pellet.returned_at)) {
+      status.textContent = "水母吐出的飼料正在水裡漂浮";
+    } else if (state.food.length > 0) {
       status.textContent = "飼料已由投餵口投入魚缸";
     } else if (noticeText && performance.now() < noticeUntil) {
       status.textContent = noticeText;
@@ -182,15 +214,31 @@ async function refresh() {
     }
   } catch {
     connected = false;
+    status.classList.remove("is-warning");
     diarySubmit.disabled = true;
+    rebirth.disabled = true;
     status.textContent = "無法連到水母缸，正在重試。";
   } finally {
     const shared = latestState?.frame;
     const moving = shared?.owner || shared?.spin || shared?.angle
-      || latestState?.wave?.pressure > 0.02 || latestState?.food.length;
+      || latestState?.wave?.pressure > 0.02 || latestState?.food.length || latestState?.bursts?.length;
     setTimeout(refresh, moving ? 80 : 200);
   }
 }
+
+rebirth.addEventListener("click", async () => {
+  rebirthing = true;
+  rebirth.disabled = true;
+  try {
+    const response = await tankRequest("/api/rebirth", { method: "POST" });
+    if (response.ok) rebirth.hidden = true;
+    else if (response.status !== 409) throw new Error();
+  } catch {
+    status.textContent = "水母重生失敗，請稍後重試。";
+  } finally {
+    rebirthing = false;
+  }
+});
 
 diaryInput.addEventListener("input", () => {
   diaryCount.textContent = `${diaryInput.value.length} / 4000`;
@@ -210,7 +258,7 @@ diaryForm.addEventListener("submit", async event => {
   submittingDiary = true;
   diarySubmit.disabled = true;
   try {
-    const response = await fetch("/api/diary", {
+    const response = await tankRequest("/api/diary", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ content }),
@@ -241,7 +289,62 @@ diaryForm.addEventListener("submit", async event => {
   }
 });
 
-narrowScreen.addEventListener("change", resizeTank);
-resizeTank();
-requestAnimationFrame(animate);
-refresh();
+accountForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const fields = new FormData(accountForm);
+  const buttons = accountForm.querySelectorAll("button");
+  buttons.forEach(button => { button.disabled = true; });
+  try {
+    const action = event.submitter?.value === "register" ? "register" : "login";
+    const response = await fetch(`/api/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(Object.fromEntries(fields)),
+    });
+    if (response.ok) {
+      window.location.reload();
+      return;
+    }
+    accountStatus.textContent = (await response.json()).error;
+  } catch {
+    accountStatus.textContent = "無法連線，請稍後再試。";
+  } finally {
+    buttons.forEach(button => { button.disabled = false; });
+  }
+});
+
+logout.addEventListener("click", async () => {
+  logout.disabled = true;
+  try {
+    const response = await tankRequest("/api/logout", { method: "POST" });
+    if (!response.ok) throw new Error();
+    privateTank.hidden = true;
+    window.location.reload();
+  } catch {
+    setNotice("登出失敗，請稍後重試。");
+    logout.disabled = false;
+  }
+});
+
+async function start() {
+  try {
+    const response = await fetch("/api/session");
+    if (response.status === 401) {
+      accountPanel.hidden = false;
+      return;
+    }
+    if (!response.ok) throw new Error();
+    ({ username } = await response.json());
+    document.querySelector("#signed-in-user").textContent = username;
+    privateTank.hidden = false;
+    narrowScreen.addEventListener("change", resizeTank);
+    resizeTank();
+    requestAnimationFrame(animate);
+    refresh();
+  } catch {
+    accountPanel.hidden = false;
+    accountStatus.textContent = "無法連到水母缸，請稍後再試。";
+  }
+}
+
+start();

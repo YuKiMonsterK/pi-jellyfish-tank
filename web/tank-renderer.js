@@ -112,7 +112,7 @@ export function createRenderer(canvas, water) {
     }
   }
 
-  function drawRotatingJelly(jelly, x, y) {
+  function drawRotatingJelly(jelly, x, y, size = 1) {
     const centerX = jellySprite.width / 2;
     const centerY = 34;
     jellyCtx.clearRect(0, 0, jellySprite.width, jellySprite.height);
@@ -123,9 +123,33 @@ export function createRenderer(canvas, water) {
     ctx.save();
     ctx.translate(Math.round(x), Math.round(y));
     ctx.rotate(jelly.angle);
+    ctx.scale(size, size);
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(jellySprite, -centerX, -centerY);
     ctx.restore();
+  }
+
+  function drawFragments(bursts, ageOffset, sceneX, sceneY) {
+    for (const burst of bursts) {
+      const age = burst.age + ageOffset - (burst.crushSeconds ?? 0.28);
+      if (age < 0 || age >= 5) continue;
+      ctx.globalAlpha = 1 - age / 5;
+      for (let i = 0; i < 42; i++) {
+        const angle = i * 2.399963;
+        const spread = (13 + i % 7 * 4) * (1 - Math.exp(-age * 5));
+        const drift = Math.sin(i + age * 2) * Math.min(age * 4, 5);
+        let x = burst.x + Math.cos(angle) * spread + drift + water.push * 10 * age;
+        let y = burst.y + Math.sin(angle) * spread + drift + water.gravity.y * age * 2;
+        const depth = water.waterDepth(x + sceneX, y + sceneY);
+        const dip = Math.max(0, 3 - depth);
+        x += dip * water.gravity.x;
+        y += dip * water.gravity.y;
+        if (water.waterDepth(x + sceneX, y + sceneY) < 0) continue;
+        const size = 1 + i % 3;
+        pixel(x, y, size, 1 + i % 2, i % 4 === 0 ? colors.H : i % 3 === 0 ? colors.T : colors.P);
+      }
+    }
+    ctx.globalAlpha = 1;
   }
 
   function drawPlants(bottom, jelly, flow, now, portrait) {
@@ -189,10 +213,19 @@ export function createRenderer(canvas, water) {
         pixel(pellet.x - 2, pellet.y - 2, 5, 5, "#925234");
         pixel(pellet.x - 1, pellet.y - 1, 2, 2, "#ffe07b");
       }
-      const dispensing = state.food.some(pellet => pellet.y < 16);
+      const dispensing = state.food.some(pellet => !pellet.returned_at && pellet.y < 16);
       drawFeeder(120, sceneY, dispensing);
-      const dip = Math.max(0, 8 - water.waterDepth(pose.x + sceneX, pose.y + sceneY));
-      drawRotatingJelly(pose, pose.x + dip * water.gravity.x, pose.y + dip * water.gravity.y);
+      const bursts = state.bursts ?? [];
+      const ageOffset = Math.max(0, now - state.receivedAt);
+      drawFragments(bursts, ageOffset, sceneX, sceneY);
+      const latestBurst = bursts.at(-1);
+      const crushDuration = latestBurst?.crushSeconds ?? 0.28;
+      const crushAge = state.jelly.broken ? (latestBurst?.age ?? Infinity) + ageOffset : 0;
+      if (crushAge < crushDuration) {
+        const dip = Math.max(0, 8 - water.waterDepth(pose.x + sceneX, pose.y + sceneY));
+        const size = 1 - 0.75 * crushAge / crushDuration;
+        drawRotatingJelly(pose, pose.x + dip * water.gravity.x, pose.y + dip * water.gravity.y, size);
+      }
     } else {
       drawFeeder(120, sceneY, false);
     }

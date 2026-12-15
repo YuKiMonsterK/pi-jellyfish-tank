@@ -1,15 +1,24 @@
+import hashlib
+import hmac
 import json
 import math
 import os
+import re
+import secrets
 import sqlite3
 import threading
 import time
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.cookies import CookieError, SimpleCookie
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-lock = threading.Lock()
+accounts_lock = threading.Lock()
+tanks = {}
+session_seconds = 7 * 24 * 60 * 60
+secure_cookie = os.environ.get("TANK_SECURE_COOKIE") == "1"
+web_dir = Path(__file__).resolve().parent / "web"
 
 
 def resolve_data_dir():
@@ -23,9 +32,6 @@ def resolve_data_dir():
 
 
 data_dir = resolve_data_dir()
-state = {"food": [], "satiety": 0, "eaten": 0, "jelly": {"x": 120, "y": 66}}
-elapsed = 0.0
-current = {"x": 0.0, "y": 0.0}
 ascend_seconds = 18.0
 descend_seconds = 7.0
 pulse_seconds = 3.0
@@ -39,6 +45,11 @@ max_diary_length = 4000
 max_diary_body_bytes = 24576
 shopkeeper_reply_claimed = "店主收到今天的日記了。已為你從投餵口放下一份飼料，水母正在游過去。"
 shopkeeper_reply_already_claimed = "店主收到這篇日記了。今天的飼料已經領過囉，每天依本地日期最多領取一份，明天再來領取吧！"
+crush_seconds = 0.8
+fragment_seconds = 5.0
+floating_food_seconds = 5.0
+burst_threshold = 760
+full_shake_threshold = 570
 
 
 def local_now():
@@ -103,7 +114,6 @@ class WaterWaves:
         }
 
 
-water_waves = WaterWaves()
 
 
 class TankFrame:
@@ -161,7 +171,6 @@ class TankFrame:
         }
 
 
-tank_frame = TankFrame()
 
 
 def swimming_pose(phase):
@@ -209,6 +218,21 @@ def aim_food(phase):
     return {"x": swimming_pose(phase + latest)["x"], "y": food_start_y}
 
 
+def move_toward(jelly, previous, target, dt, speed):
+    dx, dy = target["x"] - previous["x"], target["y"] - previous["y"]
+    distance = math.hypot(dx, dy)
+    travel = min(1, speed * dt / max(distance, 0.001))
+    jelly.update(x=previous["x"] + dx * travel, y=previous["y"] + dy * travel)
+    jelly["vx"], jelly["vy"] = dx * travel / dt, dy * travel / dt
+
+
+def drift_returned_food(pellet, now, dt, current):
+    age = now - pellet["returned_at"]
+    decay = math.exp(-2.5 * age)
+    pellet["x"] = max(52, min(188, pellet["x"] + (pellet["launch_x"] * decay + current["x"] * 0.37 + math.cos(age * 2) * 1.3) * dt))
+    pellet["y"] = max(21, min(83, pellet["y"] + (pellet["launch_y"] * decay + current["y"] * 0.25 + math.sin(age * 2) * 1.7) * dt))
+
+
 def upsert_tank(database, next_state, phase):
     database.execute(
         "INSERT OR REPLACE INTO tank (id, state, phase) VALUES (1, ?, ?)",
@@ -221,10 +245,10 @@ def save(database, next_state, phase):
         upsert_tank(database, next_state, phase)
 
 
-def load():
-    data_dir.mkdir(exist_ok=True)
+def load(tank_dir):
+    tank_dir.mkdir(parents=True, exist_ok=True)
     database = sqlite3.connect(
-        data_dir / "tank.sqlite3",
+        tank_dir / "tank.sqlite3",
         check_same_thread=False
     )
 
@@ -280,8 +304,7 @@ def load():
     if row is not None:
         return database, json.loads(row[0]), row[1]
 
-    seed = data_dir / "initial-state.json"
-    initial_state = json.loads(seed.read_text()) if seed.exists() else state
+    initial_state = {"food": [], "satiety": 0, "eaten": 0, "jelly": swimming_pose(0)}
     save(database, initial_state, 0.0)
 
     return database, initial_state, 0.0
@@ -323,7 +346,7 @@ def list_diary_entries(database, limit=50):
     ]
 
 
-def submit_diary_entry(database, content):
+def submit_diary_entry(database, state, elapsed, content):
     now = local_now()
     today = now.date().isoformat()
     now_iso = now.isoformat(timespec="seconds")
@@ -380,122 +403,303 @@ def submit_diary_entry(database, content):
     return entry, reward_claimed, daily_feed_status(database, today)
 
 
-def simulate():
-    global elapsed
-    previous_tick = time.monotonic()
-    last_save = previous_tick
-    while True:
-        now = time.monotonic()
-        with lock:
-            step = now - previous_tick
-            elapsed += step
-            previous_tick = now
-            previous_angle = state["jelly"].get("angle", 0.0)
-            decay = math.exp(-2.1 * step)
-            current["x"] *= decay
-            current["y"] *= decay
-            tank_frame.update(step, now)
-            water_waves.update(step, tank_frame.angle)
-            water_waves.update_current_effects(step, current)
-            jelly = swimming_pose(elapsed)
-            righting = math.remainder(-water_waves.gravity_angle - previous_angle, math.tau)
+class Tank:
+    def __init__(self, account_id):
+        self.database, self.state, self.elapsed = load(data_dir / "accounts" / str(account_id))
+        self.lock = threading.Lock()
+        self.current = {"x": 0.0, "y": 0.0}
+        self.water_waves = WaterWaves()
+        self.tank_frame = TankFrame()
+        self.shake_pressure = 0.0
+        self.last_save = time.monotonic()
+
+    def step(self, step, now):
+        state = self.state
+        current = self.current
+        database = self.database
+        self.elapsed += step
+        previous_angle = state["jelly"].get("angle", 0.0)
+        decay = math.exp(-2.1 * step)
+        current["x"] *= decay
+        current["y"] *= decay
+        self.tank_frame.update(step, now)
+        self.water_waves.update(step, self.tank_frame.angle)
+        self.water_waves.update_current_effects(step, current)
+        self.shake_pressure *= math.exp(-1.8 * step)
+        wall_time = time.time()
+        if "bursts" in state:
+            state["bursts"] = [
+                burst for burst in state["bursts"] if wall_time - burst["started"] < crush_seconds + fragment_seconds
+            ]
+        jelly = state["jelly"]
+        returned = next((pellet for pellet in state["food"] if "returned_at" in pellet), None)
+        if not jelly.get("broken"):
+            previous = jelly
+            jelly = swimming_pose(self.elapsed)
+            righting = math.remainder(-self.water_waves.gravity_angle - previous_angle, math.tau)
             jelly["angle"] = math.remainder(previous_angle + righting * (1 - math.exp(-step * 2.2)), math.tau)
+            if returned and wall_time - returned["returned_at"] >= floating_food_seconds:
+                jelly["recovering"] = True
+                move_toward(jelly, previous, returned, step, 11)
+            elif previous.get("recovering") and math.hypot(jelly["x"] - previous["x"], jelly["y"] - previous["y"]) > 5:
+                jelly["recovering"] = True
+                move_toward(jelly, previous, jelly.copy(), step, 26)
             state["jelly"] = jelly
-            remaining_food = list(state["food"])
-            consumed = False
-            for pellet in list(remaining_food):
-                pellet.setdefault("drop_x", pellet["x"])
-                return_speed = (pellet["drop_x"] - pellet["x"]) * 0.9
-                pellet["x"] = max(52, min(188, pellet["x"] + (return_speed + current["x"] * 0.36) * step))
-                pellet["y"] = max(food_start_y, min(
-                    food_floor_y, pellet["y"] + (food_speed + current["y"] * 0.18) * step
-                ))
-                if math.hypot(pellet["x"] - jelly["x"], pellet["y"] - jelly["y"]) < 12:
-                    remaining_food = [item for item in remaining_food if item is not pellet]
-                    next_state = {
-                        **state,
-                        "food": remaining_food,
-                        "satiety": min(100, state["satiety"] + 20),
-                        "eaten": state["eaten"] + 1,
-                    }
-                    feeding_id = pellet.get("feeding_id")
-                    if feeding_id is not None:
-                        eaten_at = local_now().isoformat(timespec="seconds")
-                        with database:
-                            database.execute(
-                                """
-                                UPDATE feeding_history
-                                SET status = ?, eaten_at = ?
-                                WHERE id = ?
-                                """,
-                                ("已食用", eaten_at, feeding_id),
-                            )
-                    save(database, next_state, elapsed)
+        remaining_food = list(state["food"])
+        consumed = False
+        for pellet in list(remaining_food):
+            if "returned_at" in pellet:
+                drift_returned_food(pellet, wall_time, step, self.current)
+                if (not jelly.get("broken") and wall_time - pellet["returned_at"] >= floating_food_seconds
+                        and math.hypot(pellet["x"] - jelly["x"], pellet["y"] - jelly["y"]) < 6):
+                    remaining_food.remove(pellet)
+                    next_state = {**state, "food": remaining_food, "satiety": min(100, state["satiety"] + 20)}
+                    save(database, next_state, self.elapsed)
                     state.update(next_state)
                     consumed = True
-            # Keep motion close to the last position without writing on every frame.
-            if consumed:
-                last_save = now
-            elif now - last_save >= 1:
-                save(database, state, elapsed)
-                last_save = now
+                continue
+            pellet.setdefault("drop_x", pellet["x"])
+            return_speed = (pellet["drop_x"] - pellet["x"]) * 0.9
+            pellet["x"] = max(52, min(188, pellet["x"] + (return_speed + current["x"] * 0.36) * step))
+            pellet["y"] = max(food_start_y, min(
+                food_floor_y, pellet["y"] + (food_speed + current["y"] * 0.18) * step
+            ))
+            if not jelly.get("broken") and math.hypot(pellet["x"] - jelly["x"], pellet["y"] - jelly["y"]) < 12:
+                remaining_food = [item for item in remaining_food if item is not pellet]
+                next_state = {
+                    **state,
+                    "food": remaining_food,
+                    "satiety": min(100, state["satiety"] + 20),
+                    "eaten": state["eaten"] + 1,
+                }
+                feeding_id = pellet.get("feeding_id")
+                with database:
+                    if feeding_id is not None:
+                        eaten_at = local_now().isoformat(timespec="seconds")
+                        database.execute(
+                            """
+                            UPDATE feeding_history
+                            SET status = ?, eaten_at = ?
+                            WHERE id = ?
+                            """,
+                            ("已食用", eaten_at, feeding_id),
+                        )
+                    upsert_tank(database, next_state, self.elapsed)
+                state.update(next_state)
+                consumed = True
+        # Keep motion close to the last position without writing on every frame.
+        if consumed:
+            self.last_save = now
+        elif now - self.last_save >= 1:
+            save(database, state, self.elapsed)
+            self.last_save = now
+
+
+def simulate():
+    previous_tick = time.monotonic()
+    while True:
+        now = time.monotonic()
+        with accounts_lock:
+            active_tanks = list(tanks.values())
+        for tank in active_tanks:
+            with tank.lock:
+                tank.step(now - previous_tick, now)
+        previous_tick = now
         time.sleep(0.05)
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(web_dir), **kwargs)
+
     def log_request(self, code="-", size="-"):
         path = urlparse(self.path).path
+        if path == "/api/state" and str(code) == "200":
+            return
         self.log_message('"%s %s" %s %s', self.command, path, str(code), str(size))
 
-    def reply(self, status, data):
+    def session_hash(self):
+        cookie = SimpleCookie()
+        try:
+            cookie.load(self.headers.get("Cookie", ""))
+        except CookieError:
+            return None
+        session = cookie.get("tank_session")
+        if session is None or not re.fullmatch(r"[A-Za-z0-9_-]{43}", session.value):
+            return None
+        return hashlib.sha256(session.value.encode()).digest()
+
+    def account(self):
+        token_hash = self.session_hash()
+        if token_hash is None:
+            return None
+        with accounts_lock:
+            row = accounts_db.execute(
+                """SELECT accounts.id, accounts.username FROM sessions
+                   JOIN accounts ON accounts.id = sessions.account_id
+                   WHERE token_hash = ? AND expires_at > ?""",
+                (token_hash, int(time.time())),
+            ).fetchone()
+            if row:
+                account_id, username = row
+                return username, tanks[account_id]
+        return None
+
+    @staticmethod
+    def cookie(token, max_age):
+        secure = "; Secure" if secure_cookie else ""
+        return f"tank_session={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}"
+
+    def authenticate(self, register):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if self.headers.get_content_type() != "application/json" or not 0 < length <= 2048:
+                raise ValueError
+            payload = json.loads(self.rfile.read(length))
+            username = payload["username"].strip().lower()
+            password = payload["password"]
+            if not re.fullmatch(r"[a-z0-9_]{3,24}", username) or not isinstance(password, str) or not 8 <= len(password) <= 128:
+                raise ValueError
+            password_bytes = password.encode()
+        except (ValueError, TypeError, KeyError, AttributeError):
+            self.reply(400, {"error": "帳號須為 3–24 個英文字母、數字或底線，密碼須為 8–128 個字元"})
+            return
+
+        with accounts_lock:
+            existing = accounts_db.execute(
+                "SELECT id, salt, password_hash FROM accounts WHERE username = ?", (username,)
+            ).fetchone()
+        salt = existing[1] if existing and not register else secrets.token_bytes(16)
+        password_hash = hashlib.scrypt(password_bytes, salt=salt, n=32768, r=8, p=1, maxmem=64 * 1024 * 1024)
+        if not register and (existing is None or not hmac.compare_digest(existing[2], password_hash)):
+            self.reply(401, {"error": "帳號或密碼錯誤"})
+            return
+
+        token = secrets.token_urlsafe(32)
+        now = int(time.time())
+        with accounts_lock:
+            try:
+                with accounts_db:
+                    if register:
+                        account_id = secrets.randbits(63)
+                        accounts_db.execute(
+                            "INSERT INTO accounts (id, username, salt, password_hash) VALUES (?, ?, ?, ?)",
+                            (account_id, username, salt, password_hash),
+                        )
+                        tank = Tank(account_id)
+                    else:
+                        account_id = existing[0]
+                    accounts_db.execute(
+                        "DELETE FROM sessions WHERE expires_at <= ? OR token_hash = ?", (now, self.session_hash())
+                    )
+                    accounts_db.execute(
+                        "INSERT INTO sessions VALUES (?, ?, ?)",
+                        (hashlib.sha256(token.encode()).digest(), account_id, now + session_seconds),
+                    )
+                if register:
+                    tanks[account_id] = tank
+            except sqlite3.IntegrityError:
+                self.reply(409, {"error": "這個帳號已有人使用"})
+                return
+        self.reply(201 if register else 200, {"username": username}, self.cookie(token, session_seconds))
+
+    def reply(self, status, data, cookie=None):
         body = json.dumps(data, separators=(",", ":")).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path not in {"/api/session", "/api/state", "/api/diary"}:
+            if path in {"/", "/index.html", "/tank.js", "/tank-frame.js", "/tank-renderer.js", "/tank-water.js", "/style.css"}:
+                super().do_GET()
+            else:
+                self.reply(404, {})
+            return
+        account = self.account()
+        if account is None:
+            self.reply(401, {"error": "請先登入"})
+            return
+        username, tank = account
+        if path == "/api/session":
+            self.reply(200, {"username": username})
+            return
+        if self.headers.get("X-Tank-Account", username) != username:
+            self.reply(401, {"error": "帳號已切換，請重新登入"})
+            return
         if path == "/api/state":
-            with lock:
+            with tank.lock:
+                state = tank.state
+                now = time.time()
                 snapshot = {
                     **state,
-                    "flow": {axis: round(speed, 3) for axis, speed in current.items()},
-                    "wave": water_waves.snapshot(),
-                    "frame": tank_frame.snapshot(),
+                    "flow": {axis: round(speed, 3) for axis, speed in tank.current.items()},
+                    "wave": tank.water_waves.snapshot(),
+                    "frame": tank.tank_frame.snapshot(),
                     "jelly": state["jelly"].copy(),
                     "food": [pellet.copy() for pellet in state["food"]],
-                    "dailyFeed": daily_feed_status(database),
+                    "dailyFeed": daily_feed_status(tank.database),
+                    "bursts": [
+                        {"x": burst["x"], "y": burst["y"], "age": round(max(0, now - burst["started"]), 3),
+                         "crushSeconds": crush_seconds}
+                        for burst in state.get("bursts", [])
+                    ],
                 }
             self.reply(200, snapshot)
             return
         if path == "/api/diary":
-            with lock:
+            with tank.lock:
                 payload = {
-                    "dailyFeed": daily_feed_status(database),
-                    "entries": list_diary_entries(database),
+                    "dailyFeed": daily_feed_status(tank.database),
+                    "entries": list_diary_entries(tank.database),
                 }
             self.reply(200, payload)
             return
         self.reply(404, {})
 
+    def do_HEAD(self):
+        self.send_error(405)
+
     def do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path
+        if self.headers.get("Sec-Fetch-Site") == "cross-site":
+            self.reply(403, {"error": "請從水母缸頁面操作"})
+            return
+        if path in {"/api/register", "/api/login"}:
+            self.authenticate(register=path == "/api/register")
+            return
+        account = self.account()
+        if account is None or self.headers.get("X-Tank-Account") != account[0]:
+            self.reply(401, {"error": "請先登入或重新整理頁面"})
+            return
+        _, tank = account
+        if path == "/api/logout":
+            with accounts_lock, accounts_db:
+                accounts_db.execute("DELETE FROM sessions WHERE token_hash = ?", (self.session_hash(),))
+            self.reply(200, {}, self.cookie("", 0))
+            return
         if path == "/api/current":
-            self.adjust_current()
+            self.adjust_current(tank)
+            return
+        if path == "/api/rebirth":
+            self.rebirth(tank)
             return
         if path == "/api/diary":
-            self.submit_diary(parsed.query)
+            self.submit_diary(tank, parsed.query)
             return
         if path == "/api/feed":
             self.reply(403, {"error": "請透過送出每日日記領取飼料"})
             return
         self.reply(404, {})
 
-    def submit_diary(self, query):
+    def submit_diary(self, tank, query):
         if query:
             self.reply(400, {"error": "日記內容請放在 POST 本文，不可放在網址參數中"})
             return
@@ -518,8 +722,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(400, {"error": f"日記內容請控制在 {max_diary_length} 字以內"})
             return
 
-        with lock:
-            entry, reward_claimed, daily_feed = submit_diary_entry(database, content)
+        with tank.lock:
+            entry, reward_claimed, daily_feed = submit_diary_entry(tank.database, tank.state, tank.elapsed, content)
         self.reply(201, {
             "entry": entry,
             "rewardClaimed": reward_claimed,
@@ -527,7 +731,21 @@ class Handler(BaseHTTPRequestHandler):
         })
 
 
-    def adjust_current(self):
+    def rebirth(self, tank):
+        with tank.lock:
+            state = tank.state
+            bursts = state.get("bursts", [])
+            ready = state["jelly"].get("broken") and (
+                not bursts or time.time() - bursts[-1]["started"] >= crush_seconds
+            )
+            if ready:
+                next_state = {**state, "jelly": swimming_pose(tank.elapsed)}
+                save(tank.database, next_state, tank.elapsed)
+                state.update(next_state)
+                tank.shake_pressure = 0.0
+        self.reply(200 if ready else 409, {"reborn": bool(ready)})
+
+    def adjust_current(self, tank):
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= 512:
@@ -550,19 +768,66 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, TypeError, KeyError, OverflowError):
             self.reply(400, {"error": "invalid current"})
             return
-        with lock:
-            accepted = not frame_values or tank_frame.move(owner, held, *frame_values, time.monotonic())
+        with tank.lock:
+            state = tank.state
+            current = tank.current
+            water_waves = tank.water_waves
+            accepted = not frame_values or tank.tank_frame.move(owner, held, *frame_values, time.monotonic())
             if accepted:
                 current["x"] = max(-36, min(36, current["x"] + max(-14, min(14, x))))
                 current["y"] = max(-24, min(24, current["y"] + max(-10, min(10, y))))
                 if wave_values is not None:
                     water_waves.stir(*wave_values)
+                    if frame_values and not state["jelly"].get("broken"):
+                        force, lift = wave_values
+                        impact = math.hypot(min(270, abs(force)), min(90, abs(lift)) * 1.8)
+                        now = time.time()
+                        returned = next((pellet for pellet in state["food"] if "returned_at" in pellet), None)
+                        if not returned or now - returned["returned_at"] > 1.5:
+                            tank.shake_pressure += max(0, impact - 95)
+                        full = state["satiety"] == 100 and not returned
+                        if tank.shake_pressure >= (full_shake_threshold if full else burst_threshold):
+                            tank.shake_pressure = 0
+                            jelly = state["jelly"]
+                            if full:
+                                pellet = {
+                                    "x": jelly["x"], "y": jelly["y"], "returned_at": now,
+                                    "launch_x": math.copysign(64, force), "launch_y": -28,
+                                }
+                                next_state = {**state, "satiety": 80, "food": [*state["food"], pellet]}
+                            else:
+                                burst = {"started": now, "x": jelly["x"], "y": jelly["y"]}
+                                next_state = {
+                                    **state, "jelly": {**jelly, "broken": True},
+                                    "bursts": [*state.get("bursts", []), burst],
+                                }
+                            save(tank.database, next_state, tank.elapsed)
+                            state.update(next_state)
                 water_waves.revision += 1
             flow = current.copy()
         self.reply(200 if accepted else 409, flow)
 
 
 if __name__ == "__main__":
-    database, state, elapsed = load()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    accounts_db = sqlite3.connect(data_dir / "accounts.sqlite3", check_same_thread=False)
+    accounts_db.executescript("""
+        PRAGMA foreign_keys = ON;
+        CREATE TABLE IF NOT EXISTS accounts (
+            id INTEGER PRIMARY KEY,
+            username TEXT UNIQUE NOT NULL,
+            salt BLOB NOT NULL,
+            password_hash BLOB NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS sessions (
+            token_hash BLOB PRIMARY KEY,
+            account_id INTEGER NOT NULL REFERENCES accounts(id),
+            expires_at INTEGER NOT NULL
+        );
+    """)
+    for (account_id,) in accounts_db.execute("SELECT id FROM accounts"):
+        tanks[account_id] = Tank(account_id)
     threading.Thread(target=simulate, daemon=True).start()
-    ThreadingHTTPServer(("0.0.0.0", 8000), Handler).serve_forever()
+    host = os.environ.get("TANK_HOST", "127.0.0.1")
+    port = int(os.environ.get("TANK_PORT", "8000"))
+    ThreadingHTTPServer((host, port), Handler).serve_forever()
