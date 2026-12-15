@@ -40,6 +40,10 @@ canvas { display: block; width: 100%; aspect-ratio: 240 / 112; background: #a6e1
 meter { display: block; width: min(36vw, 180px); height: 18px; }
 button { background: #f5c644; color: #161f41; border: 3px solid #08112e; box-shadow: 4px 4px #08112e; padding: 10px 18px; font: inherit; cursor: pointer; }
 button:disabled { opacity: .65; cursor: default; }
+.account-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; }
+#account-form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+#account-form label, #account-form input { grid-column: 1 / -1; }
+#account-form input { min-width: 0; padding: 8px; font: inherit; }
 #tank-status { min-height: 1.5em; margin: 10px 0 0; color: #a6e1f5; }
 
 .feed-badge {
@@ -198,4 +202,10 @@ textarea:focus {
   main { width: min(100%, 340px); }
   canvas { aspect-ratio: 168 / 176; }
   .diary-actions button { width: 100%; }
+}
+#rebirth {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) rotate(calc(-1 * var(--tank-angle)));
 }
