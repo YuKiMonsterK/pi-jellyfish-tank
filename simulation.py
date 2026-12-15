@@ -165,6 +165,8 @@ class TankFrame:
         return {
             "x": round(self.x, 5),
             "y": round(self.y, 5),
+            "vx": round(self.vx, 5),
+            "vy": round(self.vy, 5),
             "angle": round(math.remainder(self.angle, math.tau), 4),
             "spin": round(self.spin, 3),
             "owner": self.owner,

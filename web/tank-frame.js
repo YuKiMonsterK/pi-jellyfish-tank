@@ -5,6 +5,7 @@ export function createFrameController(tank, postCurrent, stirWater) {
   let sharedFrame;
   let drag;
   let release;
+  let localReturn;
   let sending = false;
   let lastSent = -Infinity;
 
@@ -46,12 +47,24 @@ export function createFrameController(tank, postCurrent, stirWater) {
 
   function update(dt, now, snapshot) {
     sharedFrame = snapshot;
-    if (!drag && !release && snapshot) {
+    if (localReturn && (release || !snapshot || snapshot.owner === owner)) {
+      localReturn.vx += (-view.x * 17 - localReturn.vx * 8) * dt;
+      localReturn.vy += (-view.y * 17 - localReturn.vy * 8) * dt;
+      view.x += localReturn.vx * dt;
+      view.y += localReturn.vy * dt;
+      const angle = Math.atan2(Math.sin(view.angle), Math.cos(view.angle));
+      view.spin += (-angle * 16 - view.spin * 7) * dt;
+      view.angle += view.spin * dt;
+    } else if (!drag && snapshot) {
+      localReturn = undefined;
       const follow = 1 - Math.exp(-dt * 24);
-      const turn = snapshot.angle - view.angle;
+      const age = snapshot.owner ? 0 : Math.min(0.5, Math.max(0, (now - snapshot.receivedAt) / 1000));
+      // Ease the extrapolation so late snapshots cannot send the frame flying past center.
+      const travel = (1 - Math.exp(-age * 6)) / 6;
+      const turn = snapshot.angle + snapshot.spin * travel - view.angle;
       view.angle += Math.atan2(Math.sin(turn), Math.cos(turn)) * follow;
-      view.x += (snapshot.x - view.x) * follow;
-      view.y += (snapshot.y - view.y) * follow;
+      view.x += (snapshot.x + (snapshot.vx ?? 0) * travel - view.x) * follow;
+      view.y += (snapshot.y + (snapshot.vy ?? 0) * travel - view.y) * follow;
       view.spin = snapshot.spin;
       if (!snapshot.angle && !snapshot.spin && Math.abs(Math.sin(view.angle / 2)) < 0.001) view.angle = 0;
       if (!snapshot.x && Math.abs(view.x) < 0.0002) view.x = 0;
@@ -65,6 +78,7 @@ export function createFrameController(tank, postCurrent, stirWater) {
   tank.addEventListener("pointerdown", event => {
     if (event.target !== tank || event.pointerType !== "mouse" || event.button !== 0 || drag || release) return;
     if (sharedFrame?.owner && sharedFrame.owner !== owner) return;
+    localReturn = undefined;
     const bounds = tank.getBoundingClientRect();
     const x = event.clientX - (bounds.left + bounds.width / 2);
     const y = event.clientY - (bounds.top + bounds.height / 2);
@@ -139,6 +153,8 @@ export function createFrameController(tank, postCurrent, stirWater) {
       vy: heldStill ? 0 : drag.vy,
       spin: heldStill ? 0 : view.spin,
     };
+    localReturn = { vx: release.vx, vy: release.vy };
+    view.spin = release.spin;
     clearDrag();
     flush(performance.now());
   }

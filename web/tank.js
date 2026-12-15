@@ -1,4 +1,4 @@
-import { createFrameController } from "./tank-frame.js?v=local-waves";
+import { createFrameController } from "./tank-frame.js?v=frame-return";
 import { createWater } from "./tank-water.js?v=local-waves";
 import { createRenderer } from "./tank-renderer.js?v=shake-recovery";
 
@@ -187,7 +187,9 @@ async function refresh() {
     const response = await tankRequest("/api/state", { signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error();
     const state = await response.json();
-    state.receivedAt = performance.now() / 1000;
+    const receivedAt = performance.now();
+    state.receivedAt = receivedAt / 1000;
+    state.frame.receivedAt = receivedAt;
     if (latestState?.jelly.broken && !state.jelly.broken) pose = undefined;
     latestState = state;
     connected = true;
@@ -226,7 +228,7 @@ async function refresh() {
     status.textContent = "無法連到水母缸，正在重試。";
   } finally {
     const shared = latestState?.frame;
-    const moving = shared?.owner || shared?.spin || shared?.angle
+    const moving = shared?.owner || shared?.spin || shared?.angle || shared?.x || shared?.y
       || latestState?.wave?.pressure > 0.02 || latestState?.food.length || latestState?.bursts?.length;
     const interval = moving ? 80 : 200;
     const delay = connected ? Math.max(50, interval - (performance.now() - startedAt)) : 1000;
