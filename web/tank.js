@@ -148,6 +148,10 @@ function animate(now) {
   water.updateTracers(dt, flow);
   if (latestState) {
     const target = latestState.jelly;
+    // Keep swimming between snapshots without extrapolating through an outage.
+    const drift = target.broken ? 0 : Math.min(0.5, Math.max(0, now / 1000 - latestState.receivedAt));
+    const targetX = target.x + (target.vx ?? 0) * drift;
+    const targetY = target.y + (target.vy ?? 0) * drift;
     pose ??= {
       x: target.x,
       y: target.y,
@@ -159,8 +163,8 @@ function animate(now) {
     };
     const follow = 1 - Math.exp(-dt * 14);
     const trailing = 1 - Math.exp(-dt * 4);
-    const dx = (target.x - pose.x) * follow;
-    const dy = (target.y - pose.y) * follow;
+    const dx = (targetX - pose.x) * follow;
+    const dy = (targetY - pose.y) * follow;
     pose.x += dx;
     pose.y += dy;
     pose.distance += Math.hypot(dx, dy);
@@ -177,8 +181,9 @@ function animate(now) {
 
 let rebirthing = false;
 async function refresh() {
+  const startedAt = performance.now();
   try {
-    const response = await tankRequest("/api/state");
+    const response = await tankRequest("/api/state", { signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error();
     const state = await response.json();
     state.receivedAt = performance.now() / 1000;
@@ -222,7 +227,9 @@ async function refresh() {
     const shared = latestState?.frame;
     const moving = shared?.owner || shared?.spin || shared?.angle
       || latestState?.wave?.pressure > 0.02 || latestState?.food.length || latestState?.bursts?.length;
-    setTimeout(refresh, moving ? 80 : 200);
+    const interval = moving ? 80 : 200;
+    const delay = connected ? Math.max(50, interval - (performance.now() - startedAt)) : 1000;
+    setTimeout(refresh, delay);
   }
 }
 
