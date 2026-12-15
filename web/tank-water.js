@@ -1,6 +1,7 @@
 export function createWater(canvas) {
   const surfaceLevel = 24;
   const wave = Array.from({ length: 41 }, () => ({ height: 0, speed: 0 }));
+  const localWave = wave.map(() => ({ height: 0, speed: 0 }));
   const crestHeights = new Float64Array(wave.length);
   const depthBins = new Uint16Array(512);
   const gravity = { angle: 0, x: 0, y: 1, span: 120, waterline: 0 };
@@ -44,7 +45,7 @@ export function createWater(canvas) {
     gravity.y = Math.cos(gravity.angle);
     gravity.span = (Math.abs(gravity.y) * canvas.width + Math.abs(gravity.x) * canvas.height) / 2;
     wave.forEach((column, index) => {
-      crestHeights[index] = 25 * Math.tanh(column.height / 25);
+      crestHeights[index] = 25 * Math.tanh((column.height + localWave[index].height) / 25);
     });
 
     // Keep the same air area when the tank tilts or turns upside down.
@@ -90,6 +91,13 @@ export function createWater(canvas) {
     }
   }
 
+  function stir(force, lift) {
+    localWave.forEach((column, i) => {
+      const side = 2 * i / (localWave.length - 1) - 1;
+      column.speed = clamp(column.speed + force * side + lift * (1 / 3 - side ** 2), -130, 130);
+    });
+  }
+
   function update(dt, now, frame, snapshot) {
     // The Pi advances the wave. This only blends the last received positions and velocities.
     const follow = 1 - Math.exp(-dt * 22);
@@ -99,6 +107,10 @@ export function createWater(canvas) {
         column.speed += (snapshot.speeds[i] - column.speed) * follow;
       });
     }
+    for (const column of localWave) {
+      column.speed = (column.speed - column.height * dt * 50) * Math.exp(-dt * 11);
+      column.height += column.speed * dt;
+    }
     updateWaterline(dt, frame.angle);
     findWallContacts();
 
@@ -106,8 +118,8 @@ export function createWater(canvas) {
       wallWash[side] *= Math.exp(-dt * 3.4);
       const contact = wallContact[side];
       if (!contact) continue;
-      const column = wave[Math.round(wavePosition(contact.x, contact.y))];
-      const impact = Math.max(-column.speed, Math.abs(frame.spin) * 6);
+      const index = Math.round(wavePosition(contact.x, contact.y));
+      const impact = Math.max(-wave[index].speed - localWave[index].speed, Math.abs(frame.spin) * 6);
       if (now - lastSplash[side] > 0.15 && impact > 38) {
         lastSplash[side] = now;
         const power = clamp(impact / 135, 0.5, 1);
@@ -196,7 +208,7 @@ export function createWater(canvas) {
   }
 
   return {
-    update, updateTracers, resize, waterDepth, tangentAt,
+    update, updateTracers, resize, waterDepth, tangentAt, stir,
     gravity, wallContact, wallWash, droplets, tracers,
     get push() { return waterPush; },
     get pressure() { return waterPressure; },

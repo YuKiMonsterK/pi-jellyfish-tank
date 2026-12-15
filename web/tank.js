@@ -1,5 +1,5 @@
-import { createFrameController } from "./tank-frame.js?v=shared-tank";
-import { createWater } from "./tank-water.js?v=shared-tank-2";
+import { createFrameController } from "./tank-frame.js?v=local-waves";
+import { createWater } from "./tank-water.js?v=local-waves";
 import { createRenderer } from "./tank-renderer.js?v=shake-recovery";
 
 const canvas = document.querySelector("canvas");
@@ -32,8 +32,8 @@ let submittingDiary = false;
 let connected = false;
 const noFlow = { x: 0, y: 0 };
 
-const frame = createFrameController(document.querySelector(".tank"), postCurrent);
 const water = createWater(canvas);
+const frame = createFrameController(document.querySelector(".tank"), postCurrent, water.stir);
 const draw = createRenderer(canvas, water);
 
 async function tankRequest(path, options = {}) {
@@ -58,6 +58,7 @@ function resizeTank() {
 function postCurrent(impulse) {
   return tankRequest("/api/current", {
     method: "POST",
+    signal: AbortSignal.timeout(2000),
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(impulse),
   });

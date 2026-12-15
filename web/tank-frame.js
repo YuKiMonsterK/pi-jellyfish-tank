@@ -1,4 +1,4 @@
-export function createFrameController(tank, postCurrent) {
+export function createFrameController(tank, postCurrent, stirWater) {
   const owner = Array.from(crypto.getRandomValues(new Uint32Array(2)), n => n.toString(36)).join("-");
   const view = { x: 0, y: 0, angle: 0, spin: 0 };
   const input = { x: 0, y: 0, force: 0, lift: 0 };
@@ -111,6 +111,7 @@ export function createFrameController(tank, postCurrent) {
     view.y = nextY;
     input.force += turn * 390 - shiftX * 1.6;
     input.lift -= shiftY * 1.8;
+    stirWater(turn * 390 - shiftX * 1.6, -shiftY * 1.8);
     input.x += turn * 18 - shiftX * 0.55;
     input.y -= shiftY * 0.55;
     drag.x = event.clientX;

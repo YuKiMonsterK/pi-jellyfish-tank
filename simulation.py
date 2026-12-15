@@ -134,7 +134,7 @@ class TankFrame:
         self.angle = math.remainder(angle, math.tau)
         self.spin = max(-15, min(15, spin))
         self.owner = owner if held else None
-        self.deadline = now + 0.75
+        self.deadline = now + 1.8
         self.coast_until = now + (0.27 if not held and self.spin else 0)
         return True
 
