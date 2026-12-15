@@ -1,24 +1,21 @@
-export function setupPhoneMotion(button, frame) {
+export function setupPhoneMotion(frame) {
   let enabled = false;
-  let userDisabled = false;
   let permissionGranted = false;
   let starting = false;
   let waitingGesture = false;
-  let neutral, lastTime, angle;
+  let gravitySign, neutral, lastTime, angle;
   let timeout;
   const clamp = (value, limit) => Math.max(-limit, Math.min(limit, value));
 
-  function stop(label = "啟用手機感測") {
+  function stop() {
     enabled = false;
     clearTimeout(timeout);
     window.removeEventListener("devicemotion", onMotion);
     frame.releaseSensor();
-    button.textContent = label;
-    button.setAttribute("aria-pressed", "false");
   }
 
   function reset() {
-    neutral = lastTime = undefined;
+    gravitySign = neutral = lastTime = undefined;
     angle = 0;
     frame.releaseSensor();
   }
@@ -29,24 +26,29 @@ export function setupPhoneMotion(button, frame) {
     clearTimeout(timeout);
     timeout = setTimeout(() => {
       stop();
-      if (!userDisabled) startSensor({ auto: true });
+      startSensor();
     }, 1800);
     const rotation = (screen.orientation?.angle ?? window.orientation ?? 0) * Math.PI / 180;
     const cos = Math.cos(rotation), sin = Math.sin(rotation);
-    const lateral = gravity.x * cos - gravity.y * sin;
+    if (gravitySign === undefined) {
+      const vertical = gravity.x * sin + gravity.y * cos;
+      if (Math.abs(vertical) > 2) gravitySign = vertical >= 0 ? -1 : 1;
+      else gravitySign = typeof window.DeviceMotionEvent?.requestPermission === "function" ? 1 : -1;
+    }
+    const lateral = (gravity.x * cos - gravity.y * sin) * gravitySign;
     if (neutral === undefined) neutral = lateral;
     const dt = lastTime === undefined ? 0 : Math.min((event.timeStamp - lastTime) / 1000, 0.05);
     lastTime = event.timeStamp;
     const target = clamp((lateral - neutral) / 9.81, 1.1);
-    const twist = Number.isFinite(event.rotationRate?.gamma) ? event.rotationRate.gamma : 0;
-    const turn = clamp(twist * Math.PI / 180, 12) * dt;
-    const next = clamp(angle + turn * 0.35 + (target - angle) * (1 - Math.exp(-dt * 10)), 1.2);
+    const next = clamp(angle + (target - angle) * (1 - Math.exp(-dt * 12)), 1.2);
     const linear = event.acceleration;
     const ax = Number.isFinite(linear?.x) ? linear.x : 0;
     const ay = Number.isFinite(linear?.y) ? linear.y : 0;
     const shake = (value, deadzone) => Math.sign(value) * Math.max(0, Math.abs(value) - deadzone);
-    const force = (next - angle) * 390 + clamp(shake(ax * cos - ay * sin, 1.5), 22) * dt * 310;
-    const lift = clamp(shake(ax * sin + ay * cos, 1.5), 18) * dt * 145;
+    const axScreen = (ax * cos - ay * sin) * gravitySign;
+    const ayScreen = -(ax * sin + ay * cos) * gravitySign;
+    const force = (next - angle) * 390 + clamp(shake(axScreen, 1.5), 22) * dt * 310;
+    const lift = clamp(shake(ayScreen, 1.5), 18) * dt * 145;
     angle = next;
     frame.moveWithSensor(angle, force, lift, event.timeStamp);
   }
@@ -58,82 +60,50 @@ export function setupPhoneMotion(button, frame) {
     document.removeEventListener("click", onFirstGesture, true);
   }
 
-  function onFirstGesture(event) {
-    if (button.contains(event.target)) return;
+  function onFirstGesture() {
     clearGestureWait();
-    if (!enabled && !userDisabled) startSensor({ auto: false });
+    if (!enabled) startSensor();
   }
 
   function armGestureFallback() {
     if (waitingGesture) return;
     waitingGesture = true;
-    button.textContent = "輕觸畫面啟用手機感測";
     document.addEventListener("touchend", onFirstGesture, true);
     document.addEventListener("click", onFirstGesture, true);
   }
 
-  async function startSensor({ auto = false } = {}) {
+  async function startSensor() {
     if (enabled || starting) return;
-    if (!window.isSecureContext) {
-      button.textContent = "手機感測需要 HTTPS";
-      return;
-    }
+    if (!window.isSecureContext || !window.DeviceMotionEvent) return;
     const motion = window.DeviceMotionEvent;
-    if (!motion) {
-      button.textContent = "此瀏覽器無法讀取動作感測器";
-      return;
-    }
     const needsPermission = typeof motion.requestPermission === "function" && !permissionGranted;
-    if (auto && needsPermission) {
-      // iOS Safari rejects DeviceMotionEvent.requestPermission() outside a user gesture.
-      armGestureFallback();
-      return;
-    }
-    clearGestureWait();
     starting = true;
-    button.disabled = true;
     try {
       if (needsPermission) {
-        if (await motion.requestPermission() !== "granted") {
-          throw new Error("Motion permission denied");
-        }
+        if (await motion.requestPermission() !== "granted") return;
         permissionGranted = true;
       }
+      clearGestureWait();
       reset();
       enabled = true;
       window.addEventListener("devicemotion", onMotion);
-      button.textContent = "關閉手機感測";
-      button.setAttribute("aria-pressed", "true");
-      timeout = setTimeout(() => {
-        stop(auto ? "啟用手機感測" : "未收到感測資料，點此重試");
-      }, 2500);
+      timeout = setTimeout(stop, 2500);
     } catch {
-      stop(auto ? "啟用手機感測" : "感測權限未開啟，點此重試");
+      if (needsPermission) armGestureFallback();
+      stop();
     } finally {
       starting = false;
-      button.disabled = false;
     }
   }
 
-  button.addEventListener("click", () => {
-    if (enabled) {
-      userDisabled = true;
-      clearGestureWait();
-      return stop();
-    }
-    userDisabled = false;
-    startSensor({ auto: false });
-  });
   screen.orientation?.addEventListener("change", reset);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && enabled) stop();
-    else if (!document.hidden && !enabled && !userDisabled) startSensor({ auto: true });
+    else if (!document.hidden && !enabled) startSensor();
   });
-  window.addEventListener("pagehide", () => stop());
+  window.addEventListener("pagehide", stop);
 
   return {
-    enable() {
-      if (!userDisabled) startSensor({ auto: true });
-    },
+    enable: startSensor,
   };
 }

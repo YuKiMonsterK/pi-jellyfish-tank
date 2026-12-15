@@ -48,8 +48,8 @@ shopkeeper_reply_already_claimed = "店主收到這篇日記了。今天的飼�
 crush_seconds = 0.8
 fragment_seconds = 5.0
 floating_food_seconds = 5.0
-burst_threshold = 760
-full_shake_threshold = 570
+burst_threshold = 2100
+full_shake_threshold = 950
 
 
 def local_now():
@@ -427,7 +427,7 @@ class Tank:
         self.tank_frame.update(step, now)
         self.water_waves.update(step, self.tank_frame.angle)
         self.water_waves.update_current_effects(step, current)
-        self.shake_pressure *= math.exp(-1.8 * step)
+        self.shake_pressure *= math.exp(-0.45 * step)
         wall_time = time.time()
         if "bursts" in state:
             state["bursts"] = [
@@ -786,7 +786,7 @@ class Handler(SimpleHTTPRequestHandler):
                         now = time.time()
                         returned = next((pellet for pellet in state["food"] if "returned_at" in pellet), None)
                         if not returned or now - returned["returned_at"] > 1.5:
-                            tank.shake_pressure += max(0, impact - 95)
+                            tank.shake_pressure += max(0, impact - 45)
                         full = state["satiety"] == 100 and not returned
                         if tank.shake_pressure >= (full_shake_threshold if full else burst_threshold):
                             tank.shake_pressure = 0

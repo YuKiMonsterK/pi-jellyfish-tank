@@ -1,5 +1,5 @@
-import { createFrameController } from "./tank-frame.js?v=auto-motion";
-import { setupPhoneMotion } from "./tank-motion.js?v=auto-motion";
+import { createFrameController } from "./tank-frame.js?v=motion-fix";
+import { setupPhoneMotion } from "./tank-motion.js?v=motion-fix";
 import { createWater } from "./tank-water.js?v=local-waves";
 import { createRenderer } from "./tank-renderer.js?v=shake-recovery";
 
@@ -35,7 +35,7 @@ const noFlow = { x: 0, y: 0 };
 
 const water = createWater(canvas);
 const frame = createFrameController(document.querySelector(".tank"), postCurrent, water.stir);
-const motion = setupPhoneMotion(document.querySelector("#motion-toggle"), frame);
+const motion = setupPhoneMotion(frame);
 const draw = createRenderer(canvas, water);
 
 async function tankRequest(path, options = {}) {

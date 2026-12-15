@@ -2,6 +2,7 @@ export function createFrameController(tank, postCurrent, stirWater) {
   const owner = Array.from(crypto.getRandomValues(new Uint32Array(2)), n => n.toString(36)).join("-");
   const view = { x: 0, y: 0, angle: 0, spin: 0 };
   const input = { x: 0, y: 0, force: 0, lift: 0 };
+  let sensorAngle = 0;
   let sharedFrame;
   let drag;
   let release;
@@ -16,6 +17,7 @@ export function createFrameController(tank, postCurrent, stirWater) {
   function render() {
     tank.style.setProperty("--tank-x", view.x * innerWidth + "px");
     tank.style.setProperty("--tank-y", view.y * innerHeight + "px");
+    tank.style.setProperty("--tank-angle", view.angle + "rad");
   }
 
   function flush(now) {
@@ -69,9 +71,11 @@ export function createFrameController(tank, postCurrent, stirWater) {
       if (!snapshot.x && Math.abs(view.x) < 0.0002) view.x = 0;
       if (!snapshot.y && Math.abs(view.y) < 0.0002) view.y = 0;
     }
+    if (drag?.id !== null) sensorAngle *= Math.exp(-dt * 11);
+    if (Math.abs(sensorAngle) < 0.001) sensorAngle = 0;
     flush(now);
     render();
-    return view;
+    return { ...view, angle: view.angle + sensorAngle };
   }
 
   tank.addEventListener("pointerdown", event => {
@@ -81,7 +85,9 @@ export function createFrameController(tank, postCurrent, stirWater) {
     const bounds = tank.getBoundingClientRect();
     const x = event.clientX - (bounds.left + bounds.width / 2);
     const y = event.clientY - (bounds.top + bounds.height / 2);
-    if (Math.abs(x) > tank.clientWidth / 2 || Math.abs(y) > tank.clientHeight / 2) return;
+    const localX = x * Math.cos(view.angle) + y * Math.sin(view.angle);
+    const localY = y * Math.cos(view.angle) - x * Math.sin(view.angle);
+    if (Math.abs(localX) > tank.clientWidth / 2 || Math.abs(localY) > tank.clientHeight / 2) return;
     view.spin = 0;
     drag = {
       id: event.pointerId,
@@ -167,9 +173,7 @@ export function createFrameController(tank, postCurrent, stirWater) {
       drag = { id: null, time: now, vx: 0, vy: 0 };
       localReturn = undefined;
     }
-    const turn = angle - view.angle;
-    view.spin = clamp(turn / Math.max(0.016, (now - drag.time) / 1000), 15);
-    view.angle = angle;
+    sensorAngle = angle;
     drag.time = now;
     input.force += force;
     input.lift += lift;
@@ -184,6 +188,9 @@ export function createFrameController(tank, postCurrent, stirWater) {
   tank.addEventListener("lostpointercapture", endDrag);
   return {
     update, moveWithSensor,
-    releaseSensor() { if (drag?.id === null) releaseDrag(true); },
+    releaseSensor() {
+      sensorAngle = 0;
+      if (drag?.id === null) releaseDrag(true);
+    },
   };
 }
