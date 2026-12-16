@@ -221,9 +221,10 @@ export function createRenderer(canvas, water) {
       const latestBurst = bursts.at(-1);
       const crushDuration = latestBurst?.crushSeconds ?? 0.28;
       const crushAge = state.jelly.broken ? (latestBurst?.age ?? Infinity) + ageOffset : 0;
-      if (crushAge < crushDuration) {
+      if (!state.jelly.starved && crushAge < crushDuration) {
         const dip = Math.max(0, 8 - water.waterDepth(pose.x + sceneX, pose.y + sceneY));
-        const size = 1 - 0.75 * crushAge / crushDuration;
+        const fedSize = 0.55 + 0.45 * Math.min(100, Math.max(0, state.satiety)) / 100;
+        const size = fedSize * (1 - 0.75 * crushAge / crushDuration);
         drawRotatingJelly(pose, pose.x + dip * water.gravity.x, pose.y + dip * water.gravity.y, size);
       }
     } else {

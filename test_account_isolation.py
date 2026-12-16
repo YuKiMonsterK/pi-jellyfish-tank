@@ -87,19 +87,19 @@ class AccountIsolationTest(unittest.TestCase):
         self.assertTrue(self.request(alice, "/api/state")["food"])
         untouched = self.request(bob, "/api/state?tank_id=alice", user="bob")
         self.assertEqual(untouched["food"], [])
-        self.assertEqual(untouched["satiety"], 0)
+        self.assertEqual(untouched["satiety"], 60)
         self.assertFalse(untouched["dailyFeed"]["claimed"])
         self.assertEqual(self.request(bob, "/api/diary")["entries"], [])
         self.request(bob, "/api/state", user="alice", status=401)
         self.request(bob, "/api/current", {"x": 14, "y": 0}, user="alice", status=401)
 
         for _ in range(100):
-            if self.request(alice, "/api/state")["satiety"] == 20:
+            if self.request(alice, "/api/state")["satiety"] == 80:
                 break
             time.sleep(0.1)
         else:
             self.fail("Alice's jellyfish did not eat its pellet")
-        self.assertEqual(self.request(bob, "/api/state")["satiety"], 0)
+        self.assertEqual(self.request(bob, "/api/state")["satiety"], 60)
 
         self.request(alice, "/api/current", {
             "x": 14,
@@ -124,7 +124,7 @@ class AccountIsolationTest(unittest.TestCase):
 
         self.stop_server(self.server)
         self.start_server()
-        self.assertEqual(self.request(alice, "/api/state")["satiety"], 20)
+        self.assertEqual(self.request(alice, "/api/state")["satiety"], 80)
         self.assertEqual([item["content"] for item in self.request(alice, "/api/diary")["entries"]],
                          ["Alice again", "Alice private diary"])
         self.assertEqual([item["content"] for item in self.request(bob, "/api/diary")["entries"]],

@@ -1,7 +1,7 @@
-import { createFrameController } from "./tank-frame.js?v=motion-fix";
-import { setupPhoneMotion } from "./tank-motion.js?v=motion-fix";
+import { createFrameController } from "./tank-frame.js?v=phone-roll";
+import { setupPhoneMotion } from "./tank-motion.js?v=phone-roll";
 import { createWater } from "./tank-water.js?v=local-waves";
-import { createRenderer } from "./tank-renderer.js?v=shake-recovery";
+import { createRenderer } from "./tank-renderer.js?v=starvation";
 
 const canvas = document.querySelector("canvas");
 const status = document.querySelector("#tank-status");
@@ -135,9 +135,6 @@ async function loadDiary() {
     const data = await response.json();
     updateFeedUI(data.dailyFeed);
     renderDiaryEntries(data.entries ?? []);
-    if (data.entries?.length) {
-      shopkeeperReply.textContent = data.entries[0].shopkeeperReply;
-    }
   } catch {
     // Keep existing UI; refresh() reports connectivity.
   }
@@ -198,7 +195,7 @@ async function refresh() {
     meter.value = state.satiety;
     value.textContent = state.satiety + " / 100";
     const burst = state.bursts?.at(-1);
-    const crushing = Boolean(state.jelly.broken && burst && burst.age < (burst.crushSeconds ?? 0.28));
+    const crushing = Boolean(state.jelly.broken && !state.jelly.starved && burst && burst.age < (burst.crushSeconds ?? 0.28));
     rebirth.hidden = !state.jelly.broken || crushing;
     rebirth.disabled = rebirthing;
     updateFeedUI(state.dailyFeed);

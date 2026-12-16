@@ -3,7 +3,8 @@ export function setupPhoneMotion(frame) {
   let permissionGranted = false;
   let starting = false;
   let waitingGesture = false;
-  let gravitySign, neutral, lastTime, angle;
+  let gravitySign, lastTime, angle;
+  let filteredX, filteredY;
   let timeout;
   const clamp = (value, limit) => Math.max(-limit, Math.min(limit, value));
 
@@ -15,14 +16,16 @@ export function setupPhoneMotion(frame) {
   }
 
   function reset() {
-    gravitySign = neutral = lastTime = undefined;
+    gravitySign = lastTime = filteredX = filteredY = undefined;
     angle = 0;
     frame.releaseSensor();
   }
 
   function onMotion(event) {
     const gravity = event.accelerationIncludingGravity;
-    if (!Number.isFinite(gravity?.x) || !Number.isFinite(gravity?.y)) return;
+    const linear = event.acceleration;
+    const hasGravity = Number.isFinite(gravity?.x) && Number.isFinite(gravity?.y);
+    if (!hasGravity && !Number.isFinite(linear?.x) && !Number.isFinite(linear?.y) && !Number.isFinite(linear?.z)) return;
     clearTimeout(timeout);
     timeout = setTimeout(() => {
       stop();
@@ -30,27 +33,39 @@ export function setupPhoneMotion(frame) {
     }, 1800);
     const rotation = (screen.orientation?.angle ?? window.orientation ?? 0) * Math.PI / 180;
     const cos = Math.cos(rotation), sin = Math.sin(rotation);
-    if (gravitySign === undefined) {
+    if (gravitySign === undefined && hasGravity) {
       const vertical = gravity.x * sin + gravity.y * cos;
-      if (Math.abs(vertical) > 2) gravitySign = vertical >= 0 ? -1 : 1;
-      else gravitySign = typeof window.DeviceMotionEvent?.requestPermission === "function" ? 1 : -1;
+      if (Math.abs(vertical) > 3) gravitySign = vertical >= 0 ? -1 : 1;
     }
-    const lateral = (gravity.x * cos - gravity.y * sin) * gravitySign;
-    if (neutral === undefined) neutral = lateral;
-    const dt = lastTime === undefined ? 0 : Math.min((event.timeStamp - lastTime) / 1000, 0.05);
+    const sign = gravitySign ?? -1;
+    const dt = lastTime === undefined ? 0 : Math.max(0, Math.min((event.timeStamp - lastTime) / 1000, 0.05));
     lastTime = event.timeStamp;
-    const target = clamp((lateral - neutral) / 9.81, 1.1);
-    const next = clamp(angle + (target - angle) * (1 - Math.exp(-dt * 12)), 1.2);
-    const linear = event.acceleration;
-    const ax = Number.isFinite(linear?.x) ? linear.x : 0;
-    const ay = Number.isFinite(linear?.y) ? linear.y : 0;
+    let fallbackX = 0, fallbackY = 0;
+    if (hasGravity) {
+      filteredX ??= gravity.x;
+      filteredY ??= gravity.y;
+      const follow = 1 - Math.exp(-dt * 4);
+      filteredX += (gravity.x - filteredX) * follow;
+      filteredY += (gravity.y - filteredY) * follow;
+      fallbackX = gravity.x - filteredX;
+      fallbackY = gravity.y - filteredY;
+    }
+    const lateral = hasGravity ? (filteredX * cos - filteredY * sin) * sign : 0;
+    const down = hasGravity ? -(filteredX * sin + filteredY * cos) * sign : 0;
+    const target = !hasGravity ? angle : Math.hypot(lateral, down) > 2 ? Math.atan2(lateral, down) : 0;
+    const delta = Math.atan2(Math.sin(target - angle), Math.cos(target - angle));
+    const turn = delta * (1 - Math.exp(-dt * 12));
+    const ax = Number.isFinite(linear?.x) ? linear.x : fallbackX;
+    const ay = Number.isFinite(linear?.y) ? linear.y : fallbackY;
+    const az = Number.isFinite(linear?.z) ? linear.z : 0;
     const shake = (value, deadzone) => Math.sign(value) * Math.max(0, Math.abs(value) - deadzone);
-    const axScreen = (ax * cos - ay * sin) * gravitySign;
-    const ayScreen = -(ax * sin + ay * cos) * gravitySign;
-    const force = (next - angle) * 390 + clamp(shake(axScreen, 1.5), 22) * dt * 310;
-    const lift = clamp(shake(ayScreen, 1.5), 18) * dt * 145;
-    angle = next;
-    frame.moveWithSensor(angle, force, lift, event.timeStamp);
+    const axScreen = (ax * cos - ay * sin) * sign;
+    const ayScreen = -(ax * sin + ay * cos) * sign;
+    const force = turn * 390 + clamp(shake(axScreen, 1.25), 22) * dt * 405;
+    const lift = clamp(shake(ayScreen + 0.55 * az, 1.25), 18) * dt * 190;
+    const strength = Math.min(22, Math.max(0, Math.hypot(ax, ay, az) - 2)) * dt * 405;
+    angle = Math.atan2(Math.sin(angle + turn), Math.cos(angle + turn));
+    frame.moveWithSensor(angle, force, lift, event.timeStamp, strength);
   }
 
   function clearGestureWait() {
@@ -87,7 +102,10 @@ export function setupPhoneMotion(frame) {
       reset();
       enabled = true;
       window.addEventListener("devicemotion", onMotion);
-      timeout = setTimeout(stop, 2500);
+      timeout = setTimeout(() => {
+        stop();
+        armGestureFallback();
+      }, 2500);
     } catch {
       if (needsPermission) armGestureFallback();
       stop();
@@ -96,7 +114,6 @@ export function setupPhoneMotion(frame) {
     }
   }
 
-  screen.orientation?.addEventListener("change", reset);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && enabled) stop();
     else if (!document.hidden && !enabled) startSensor();

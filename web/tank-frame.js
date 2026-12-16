@@ -1,7 +1,8 @@
 export function createFrameController(tank, postCurrent, stirWater) {
   const owner = Array.from(crypto.getRandomValues(new Uint32Array(2)), n => n.toString(36)).join("-");
+  const touchScreen = matchMedia("(pointer: coarse)");
   const view = { x: 0, y: 0, angle: 0, spin: 0 };
-  const input = { x: 0, y: 0, force: 0, lift: 0 };
+  const input = { x: 0, y: 0, force: 0, lift: 0, shake: 0, peakForce: 0, peakLift: 0 };
   let sensorAngle = 0;
   let sharedFrame;
   let drag;
@@ -15,24 +16,27 @@ export function createFrameController(tank, postCurrent, stirWater) {
   }
 
   function render() {
-    tank.style.setProperty("--tank-x", view.x * innerWidth + "px");
-    tank.style.setProperty("--tank-y", view.y * innerHeight + "px");
-    tank.style.setProperty("--tank-angle", view.angle + "rad");
+    const fixed = drag?.id === null || touchScreen.matches;
+    tank.style.setProperty("--tank-x", (fixed ? 0 : view.x * innerWidth) + "px");
+    tank.style.setProperty("--tank-y", (fixed ? 0 : view.y * innerHeight) + "px");
+    tank.style.setProperty("--tank-angle", (fixed ? 0 : view.angle) + "rad");
   }
 
   function flush(now) {
     if (sending || (!drag && !release)) return;
-    const active = input.x || input.y || input.force || input.lift;
+    const active = input.x || input.y || input.force || input.lift || input.shake;
     if (!release && now - lastSent < (active ? 65 : 230)) return;
     const ending = release;
     const frame = ending ?? { ...view, owner, held: true, vx: drag.vx, vy: drag.vy };
+    const force = Math.abs(input.force) < Math.abs(input.peakForce) ? input.peakForce : input.force;
+    const lift = Math.abs(input.lift) < Math.abs(input.peakLift) ? input.peakLift : input.lift;
     const packet = {
       x: +input.x.toFixed(2),
       y: +input.y.toFixed(2),
-      wave: { force: +input.force.toFixed(2), lift: +input.lift.toFixed(2) },
+      wave: { force: +force.toFixed(2), lift: +lift.toFixed(2), shake: +input.shake.toFixed(2) },
       frame,
     };
-    Object.assign(input, { x: 0, y: 0, force: 0, lift: 0 });
+    Object.assign(input, { x: 0, y: 0, force: 0, lift: 0, shake: 0, peakForce: 0, peakLift: 0 });
     lastSent = now;
     sending = true;
     postCurrent(packet).then(response => {
@@ -71,15 +75,13 @@ export function createFrameController(tank, postCurrent, stirWater) {
       if (!snapshot.x && Math.abs(view.x) < 0.0002) view.x = 0;
       if (!snapshot.y && Math.abs(view.y) < 0.0002) view.y = 0;
     }
-    if (drag?.id !== null) sensorAngle *= Math.exp(-dt * 11);
-    if (Math.abs(sensorAngle) < 0.001) sensorAngle = 0;
     flush(now);
     render();
-    return { ...view, angle: view.angle + sensorAngle };
+    return drag?.id === null ? { ...view, angle: sensorAngle } : view;
   }
 
   tank.addEventListener("pointerdown", event => {
-    if (event.target !== tank || event.pointerType !== "mouse" || event.button !== 0 || drag || release) return;
+    if (touchScreen.matches || event.target !== tank || event.pointerType !== "mouse" || event.button !== 0 || drag || release) return;
     if (sharedFrame?.owner && sharedFrame.owner !== owner) return;
     localReturn = undefined;
     const bounds = tank.getBoundingClientRect();
@@ -166,17 +168,29 @@ export function createFrameController(tank, postCurrent, stirWater) {
     flush(performance.now());
   }
 
-  function moveWithSensor(angle, force, lift, now) {
+  function moveWithSensor(angle, force, lift, now, strength = 0) {
     if (release || (drag && drag.id !== null) || (sharedFrame?.owner && sharedFrame.owner !== owner)) return;
+    const moving = Math.abs(angle) >= 0.025 || Math.abs(force) >= 3 || Math.abs(lift) >= 3 || strength >= 3;
     if (!drag) {
-      if (Math.abs(angle) < 0.025 && Math.abs(force) < 3 && Math.abs(lift) < 3) return;
-      drag = { id: null, time: now, vx: 0, vy: 0 };
+      if (!moving) return;
+      drag = { id: null, time: now, lastMotion: now, vx: 0, vy: 0 };
       localReturn = undefined;
     }
+    if (moving) drag.lastMotion = now;
+    else if (now - drag.lastMotion >= 300) {
+      sensorAngle = 0;
+      releaseDrag(true);
+      return;
+    }
     sensorAngle = angle;
+    view.x = view.y = view.spin = 0;
+    view.angle = angle + clamp(force / 260, 0.30);
     drag.time = now;
+    input.shake += strength;
     input.force += force;
     input.lift += lift;
+    if (Math.abs(force) > Math.abs(input.peakForce)) input.peakForce = force;
+    if (Math.abs(lift) > Math.abs(input.peakLift)) input.peakLift = lift;
     input.x += force / 22;
     input.y += lift / 10;
     stirWater(force, lift);

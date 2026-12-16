@@ -207,22 +207,12 @@ def swimming_pose(phase):
     }
 
 
-def aim_food(phase):
-    # Find when the descending pellet crosses the jellyfish's predicted height.
-    earliest = 0.0
-    latest = (food_floor_y - food_start_y) / food_speed
-    for _ in range(12):
-        travel = (earliest + latest) / 2
-        if food_start_y + food_speed * travel < swimming_pose(phase + travel)["y"]:
-            earliest = travel
-        else:
-            latest = travel
-    return {"x": swimming_pose(phase + latest)["x"], "y": food_start_y}
-
-
 def move_toward(jelly, previous, target, dt, speed):
     dx, dy = target["x"] - previous["x"], target["y"] - previous["y"]
     distance = math.hypot(dx, dy)
+    if dt <= 0:
+        jelly.update(x=previous["x"], y=previous["y"], vx=0, vy=0)
+        return
     travel = min(1, speed * dt / max(distance, 0.001))
     jelly.update(x=previous["x"] + dx * travel, y=previous["y"] + dy * travel)
     jelly["vx"], jelly["vy"] = dx * travel / dt, dy * travel / dt
@@ -306,7 +296,7 @@ def load(tank_dir):
     if row is not None:
         return database, json.loads(row[0]), row[1]
 
-    initial_state = {"food": [], "satiety": 0, "eaten": 0, "jelly": swimming_pose(0)}
+    initial_state = {"food": [], "satiety": 60, "eaten": 0, "jelly": swimming_pose(0)}
     save(database, initial_state, 0.0)
 
     return database, initial_state, 0.0
@@ -387,7 +377,6 @@ def submit_diary_entry(database, state, elapsed, content):
             pellet = {
                 "x": feeder_x,
                 "y": food_start_y,
-                "drop_x": aim_food(elapsed)["x"],
                 "feeding_id": feeding_id,
             }
             next_state = {**state, "food": [*state["food"], pellet]}
@@ -434,15 +423,23 @@ class Tank:
                 burst for burst in state["bursts"] if wall_time - burst["started"] < crush_seconds + fragment_seconds
             ]
         jelly = state["jelly"]
+        if state["satiety"] <= 0 and not jelly.get("broken"):
+            jelly = {**jelly, "broken": True, "starved": True}
+            next_state = {**state, "satiety": 0, "jelly": jelly}
+            save(database, next_state, self.elapsed)
+            state.update(next_state)
         returned = next((pellet for pellet in state["food"] if "returned_at" in pellet), None)
+        target = returned if returned and wall_time - returned["returned_at"] >= floating_food_seconds else next(
+            (pellet for pellet in state["food"] if "returned_at" not in pellet and pellet["y"] >= 24), None
+        )
         if not jelly.get("broken"):
             previous = jelly
             jelly = swimming_pose(self.elapsed)
             righting = math.remainder(-self.water_waves.gravity_angle - previous_angle, math.tau)
             jelly["angle"] = math.remainder(previous_angle + righting * (1 - math.exp(-step * 2.2)), math.tau)
-            if returned and wall_time - returned["returned_at"] >= floating_food_seconds:
+            if target is not None:
                 jelly["recovering"] = True
-                move_toward(jelly, previous, returned, step, 11)
+                move_toward(jelly, previous, target, step, 11 if target is returned else 18)
             elif previous.get("recovering") and math.hypot(jelly["x"] - previous["x"], jelly["y"] - previous["y"]) > 5:
                 jelly["recovering"] = True
                 move_toward(jelly, previous, jelly.copy(), step, 26)
@@ -460,11 +457,12 @@ class Tank:
                     state.update(next_state)
                     consumed = True
                 continue
-            pellet.setdefault("drop_x", pellet["x"])
-            return_speed = (pellet["drop_x"] - pellet["x"]) * 0.9
-            pellet["x"] = max(52, min(188, pellet["x"] + (return_speed + current["x"] * 0.36) * step))
+            floating = pellet["y"] >= 24
+            sideways = current["x"] * 0.55 + (self.water_waves.push * 12 if floating else 0)
+            vertical = (54 - pellet["y"]) * 0.28 + math.sin(self.elapsed * 2) * 1.6 if floating else food_speed
+            pellet["x"] = max(52, min(188, pellet["x"] + sideways * step))
             pellet["y"] = max(food_start_y, min(
-                food_floor_y, pellet["y"] + (food_speed + current["y"] * 0.18) * step
+                food_floor_y, pellet["y"] + (vertical + current["y"] * 0.30) * step
             ))
             if not jelly.get("broken") and math.hypot(pellet["x"] - jelly["x"], pellet["y"] - jelly["y"]) < 12:
                 remaining_food = [item for item in remaining_food if item is not pellet]
@@ -738,10 +736,12 @@ class Handler(SimpleHTTPRequestHandler):
             state = tank.state
             bursts = state.get("bursts", [])
             ready = state["jelly"].get("broken") and (
-                not bursts or time.time() - bursts[-1]["started"] >= crush_seconds
+                state["jelly"].get("starved") or not bursts or time.time() - bursts[-1]["started"] >= crush_seconds
             )
             if ready:
                 next_state = {**state, "jelly": swimming_pose(tank.elapsed)}
+                if state["satiety"] <= 0:
+                    next_state["satiety"] = 60
                 save(tank.database, next_state, tank.elapsed)
                 state.update(next_state)
                 tank.shake_pressure = 0.0
@@ -755,6 +755,7 @@ class Handler(SimpleHTTPRequestHandler):
             impulse = json.loads(self.rfile.read(length))
             x, y = float(impulse["x"]), float(impulse["y"])
             wave_input = impulse.get("wave")
+            shake = 0 if wave_input is None else float(wave_input.get("shake", 0))
             wave_values = None if wave_input is None else (
                 float(wave_input["force"]), float(wave_input["lift"])
             )
@@ -765,7 +766,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if not isinstance(owner, str) or not 1 <= len(owner) <= 48 or not isinstance(held, bool):
                     raise ValueError
                 frame_values = tuple(float(frame_input[key]) for key in ("x", "y", "vx", "vy", "angle", "spin"))
-            if not all(math.isfinite(value) for value in (x, y, *(wave_values or ()), *frame_values)):
+            if not all(math.isfinite(value) for value in (x, y, shake, *(wave_values or ()), *frame_values)):
                 raise ValueError
         except (ValueError, TypeError, KeyError, OverflowError):
             self.reply(400, {"error": "invalid current"})
@@ -783,6 +784,7 @@ class Handler(SimpleHTTPRequestHandler):
                     if frame_values and not state["jelly"].get("broken"):
                         force, lift = wave_values
                         impact = math.hypot(min(270, abs(force)), min(90, abs(lift)) * 1.8)
+                        impact = max(impact, min(270, shake))
                         now = time.time()
                         returned = next((pellet for pellet in state["food"] if "returned_at" in pellet), None)
                         if not returned or now - returned["returned_at"] > 1.5:
