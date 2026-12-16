@@ -18,7 +18,12 @@ export function createRenderer(canvas, water) {
     ".OPPPPPPPPPPPPPPPPPPPPO.",
     "..OOOOOOOOOOOOOOOOOOOO..",
   ];
-  const colors = { O: "#594786", P: "#d99ae8", H: "#ffe4ff", D: "#442b61", T: "#a06abf" };
+  const jellyPalettes = [
+    { O: "#594786", P: "#d99ae8", H: "#ffe4ff", D: "#442b61", T: "#a06abf" },
+    { O: "#316c72", P: "#83dcc8", H: "#ddfff2", D: "#184c58", T: "#46a994" },
+    { O: "#a55d53", P: "#f5ac87", H: "#fff0c8", D: "#733d54", T: "#d77c77" },
+  ];
+  const jellyColors = (generation = 0) => jellyPalettes[generation % jellyPalettes.length];
 
   function drawSurface(height, now) {
     pixel(0, 0, canvas.width, height, "#cdf2fa");
@@ -79,7 +84,7 @@ export function createRenderer(canvas, water) {
     }
   }
 
-  function drawJelly(jelly, paint) {
+  function drawJelly(jelly, paint, colors) {
     const contraction = jelly.contraction;
     const sink = Math.min(1, Math.max(0, jelly.vy / 11));
     const capWidth = 2 * Math.round((13 - contraction * 3 + sink * 0.6) * (1 - water.pressure * 0.30));
@@ -112,14 +117,14 @@ export function createRenderer(canvas, water) {
     }
   }
 
-  function drawRotatingJelly(jelly, x, y, size = 1) {
+  function drawRotatingJelly(jelly, x, y, size, generation) {
     const centerX = jellySprite.width / 2;
     const centerY = 34;
     jellyCtx.clearRect(0, 0, jellySprite.width, jellySprite.height);
     drawJelly({ ...jelly, x: centerX, y: centerY }, (px, py, w, h, color) => {
       jellyCtx.fillStyle = color;
       jellyCtx.fillRect(Math.round(px), Math.round(py), w, h);
-    });
+    }, jellyColors(generation));
     ctx.save();
     ctx.translate(Math.round(x), Math.round(y));
     ctx.rotate(jelly.angle);
@@ -131,6 +136,7 @@ export function createRenderer(canvas, water) {
 
   function drawFragments(bursts, ageOffset, sceneX, sceneY) {
     for (const burst of bursts) {
+      const colors = jellyColors(burst.generation);
       const age = burst.age + ageOffset - (burst.crushSeconds ?? 0.28);
       if (age < 0 || age >= 5) continue;
       ctx.globalAlpha = 1 - age / 5;
@@ -191,7 +197,44 @@ export function createRenderer(canvas, water) {
     pixel(x - 2, 7, 4, 2, dispensing ? "#ffe07b" : "#161f41");
   }
 
-  function draw(state, pose, now, portrait) {
+  const expressions = {
+    notice: { color: "#ffe287", rows: ["..xx..", "..xx..", "..xx..", "..xx..", "......", "..xx.."] },
+    eat: { color: "#ff94bc", rows: [".xx.xx.", "xxxxxxx", "xxxxxxx", ".xxxxx.", "..xxx..", "...x..."] },
+    scared: { color: "#83edff", rows: ["....x..", "...xx..", "..xxx..", ".xxxx..", ".xxxx..", "..xx..."] },
+    reborn: {
+      color: "#ffde63",
+      rows: ["....x....", "....x....", "...xxx...", "xxxxxxxxx", ".xxxxxxx.", "..xxxxx..", "..xx.xx..", "..x...x.."],
+    },
+  };
+
+  function drawExpression(kind, x, y, age, screenX, screenY, size) {
+    const { color, rows } = expressions[kind];
+    const tankAngle = Number.parseFloat(canvas.parentElement?.style.getPropertyValue("--tank-angle")) || 0;
+    const right = 8 + 8 * size;
+    const up = 8 + 4 * size + age * 2;
+    const cos = Math.cos(tankAngle), sin = Math.sin(tankAngle);
+    const anchorX = Math.max(8, Math.min(canvas.width - 8, x + screenX + right * cos - up * sin));
+    const anchorY = Math.max(8, Math.min(canvas.height - 8, y + screenY - right * sin - up * cos));
+    ctx.save();
+    ctx.translate(Math.round(anchorX - screenX), Math.round(anchorY - screenY));
+    ctx.rotate(-tankAngle);
+    ctx.globalAlpha = Math.min(1, (1.15 - age) / 0.25);
+    for (const [offset, fill] of [[1, "#2c315a"], [0, color]]) {
+      rows.forEach((row, py) => {
+        for (let px = 0; px < row.length; px++) {
+          if (row[px] !== "x") continue;
+          const star = kind === "reborn";
+          const outline = star && offset ? 1 : 0;
+          const shift = star ? -outline : offset;
+          const center = star ? 8 : 6;
+          pixel(px * 2 - center + shift, py * 2 - center + shift, 2 + outline * 2, 2 + outline * 2, fill);
+        }
+      });
+    }
+    ctx.restore();
+  }
+
+  function draw(state, pose, now, portrait, reaction) {
     const height = canvas.height;
     const flow = state?.flow ?? { x: 0, y: 0 };
     drawSurface(height, now);
@@ -225,7 +268,14 @@ export function createRenderer(canvas, water) {
         const dip = Math.max(0, 8 - water.waterDepth(pose.x + sceneX, pose.y + sceneY));
         const fedSize = 0.55 + 0.45 * Math.min(100, Math.max(0, state.satiety)) / 100;
         const size = fedSize * (1 - 0.75 * crushAge / crushDuration);
-        drawRotatingJelly(pose, pose.x + dip * water.gravity.x, pose.y + dip * water.gravity.y, size);
+        const age = reaction ? now - reaction.started : Infinity;
+        const active = !state.jelly.broken && age >= 0 && age < 1.15;
+        const rise = active && reaction.kind === "eat" ? Math.sin(Math.PI * Math.min(1, age / 0.45)) * 4 : 0;
+        const appear = active && reaction.kind === "reborn" ? Math.min(1, 0.55 + age * 1.3) : 1;
+        const x = pose.x + dip * water.gravity.x;
+        const y = pose.y + dip * water.gravity.y - rise;
+        drawRotatingJelly(pose, x, y, size * appear, state.generation);
+        if (active) drawExpression(reaction.kind, x, y, age, sceneX, sceneY, size * appear);
       }
     } else {
       drawFeeder(120, sceneY, false);

@@ -647,7 +647,7 @@ class Handler(SimpleHTTPRequestHandler):
                     "dailyFeed": daily_feed_status(tank.database),
                     "bursts": [
                         {"x": burst["x"], "y": burst["y"], "age": round(max(0, now - burst["started"]), 3),
-                         "crushSeconds": crush_seconds}
+                         "crushSeconds": crush_seconds, "generation": burst.get("generation", 0)}
                         for burst in state.get("bursts", [])
                     ],
                 }
@@ -739,9 +739,8 @@ class Handler(SimpleHTTPRequestHandler):
                 state["jelly"].get("starved") or not bursts or time.time() - bursts[-1]["started"] >= crush_seconds
             )
             if ready:
-                next_state = {**state, "jelly": swimming_pose(tank.elapsed)}
-                if state["satiety"] <= 0:
-                    next_state["satiety"] = 60
+                next_state = {**state, "jelly": swimming_pose(tank.elapsed), "satiety": 60,
+                              "generation": state.get("generation", 0) + 1}
                 save(tank.database, next_state, tank.elapsed)
                 state.update(next_state)
                 tank.shake_pressure = 0.0
@@ -800,7 +799,8 @@ class Handler(SimpleHTTPRequestHandler):
                                 }
                                 next_state = {**state, "satiety": 80, "food": [*state["food"], pellet]}
                             else:
-                                burst = {"started": now, "x": jelly["x"], "y": jelly["y"]}
+                                burst = {"started": now, "x": jelly["x"], "y": jelly["y"],
+                                         "generation": state.get("generation", 0)}
                                 next_state = {
                                     **state, "jelly": {**jelly, "broken": True},
                                     "bursts": [*state.get("bursts", []), burst],

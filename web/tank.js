@@ -1,7 +1,7 @@
 import { createFrameController } from "./tank-frame.js?v=phone-roll";
 import { setupPhoneMotion } from "./tank-motion.js?v=phone-roll";
 import { createWater } from "./tank-water.js?v=local-waves";
-import { createRenderer } from "./tank-renderer.js?v=starvation";
+import { createRenderer } from "./tank-renderer.js?v=rebirth-star";
 
 const canvas = document.querySelector("canvas");
 const status = document.querySelector("#tank-status");
@@ -24,6 +24,27 @@ const logout = document.querySelector("#logout");
 let username;
 
 let latestState;
+let reaction;
+let startled = false;
+
+function trackReaction(state) {
+  const previous = latestState;
+  const pressure = state.wave?.pressure ?? 0;
+  const strongShake = !startled && pressure >= 0.62;
+  if (pressure >= 0.62) startled = true;
+  else if (pressure <= 0.30) startled = false;
+  if (!previous || state.jelly.broken) {
+    reaction = undefined;
+    return;
+  }
+  const returned = snapshot => snapshot.food.filter(pellet => pellet.returned_at).length;
+  let kind;
+  if (previous.jelly.broken || state.generation !== previous.generation) kind = "reborn";
+  else if (state.eaten > previous.eaten || returned(state) < returned(previous)) kind = "eat";
+  else if (strongShake) kind = "scared";
+  else if (state.food.some(pellet => pellet.y >= 24) && !previous.food.some(pellet => pellet.y >= 24)) kind = "notice";
+  if (kind) reaction = { kind, started: state.receivedAt };
+}
 let pose;
 let previousFrame;
 let lastFeedKey = "";
@@ -174,7 +195,7 @@ function animate(now) {
     const righting = (target.angle ?? -water.gravity.angle) - pose.angle;
     pose.angle += Math.atan2(Math.sin(righting), Math.cos(righting)) * follow;
   }
-  draw(latestState, pose, now / 1000, narrowScreen.matches);
+  draw(latestState, pose, now / 1000, narrowScreen.matches, reaction);
   previousFrame = now;
   requestAnimationFrame(animate);
 }
@@ -189,7 +210,9 @@ async function refresh() {
     const receivedAt = performance.now();
     state.receivedAt = receivedAt / 1000;
     state.frame.receivedAt = receivedAt;
-    if (latestState?.jelly.broken && !state.jelly.broken) pose = undefined;
+    if (latestState && !state.jelly.broken &&
+        (latestState.jelly.broken || latestState.generation !== state.generation)) pose = undefined;
+    trackReaction(state);
     latestState = state;
     connected = true;
     meter.value = state.satiety;
