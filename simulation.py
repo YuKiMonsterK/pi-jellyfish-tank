@@ -48,8 +48,12 @@ shopkeeper_reply_already_claimed = "店主收到這篇日記了。今天的飼�
 crush_seconds = 0.8
 fragment_seconds = 5.0
 floating_food_seconds = 5.0
-burst_threshold = 1200
 full_shake_threshold = 950
+
+
+def burst_threshold(satiety):
+    # The rendered jellyfish grows with satiety. At 40, keep the original threshold.
+    return 1200 + (satiety - 40) * 10
 
 
 def local_now():
@@ -816,7 +820,8 @@ class Handler(SimpleHTTPRequestHandler):
                         if not returned or now - returned["returned_at"] > 1.5:
                             tank.shake_pressure += max(0, impact - 45)
                         full = state["satiety"] == 100 and not returned
-                        if tank.shake_pressure >= (full_shake_threshold if full else burst_threshold):
+                        threshold = full_shake_threshold if full else burst_threshold(state["satiety"])
+                        if tank.shake_pressure >= threshold:
                             tank.shake_pressure = 0
                             jelly = state["jelly"]
                             if full:
