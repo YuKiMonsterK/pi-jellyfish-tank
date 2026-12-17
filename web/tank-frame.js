@@ -16,10 +16,12 @@ export function createFrameController(tank, postCurrent, stirWater) {
   }
 
   function render() {
-    const fixed = drag?.id === null || touchScreen.matches;
+    const usingSensor = drag?.id === null || release?.sensor;
+    const fixed = usingSensor || touchScreen.matches;
     tank.style.setProperty("--tank-x", (fixed ? 0 : view.x * innerWidth) + "px");
     tank.style.setProperty("--tank-y", (fixed ? 0 : view.y * innerHeight) + "px");
-    tank.style.setProperty("--tank-angle", (drag?.id === null ? sensorAngle : view.angle) + "rad");
+    const angle = usingSensor || (touchScreen.matches && sharedFrame?.sensor) ? 0 : view.angle;
+    tank.style.setProperty("--tank-angle", angle + "rad");
   }
 
   function flush(now) {
@@ -27,7 +29,7 @@ export function createFrameController(tank, postCurrent, stirWater) {
     const active = input.x || input.y || input.force || input.lift || input.shake;
     if (!release && now - lastSent < (active ? 65 : 230)) return;
     const ending = release;
-    const frame = ending ?? { ...view, owner, held: true, vx: drag.vx, vy: drag.vy };
+    const frame = ending ?? { ...view, owner, held: true, sensor: drag.id === null, vx: drag.vx, vy: drag.vy };
     const force = Math.abs(input.force) < Math.abs(input.peakForce) ? input.peakForce : input.force;
     const lift = Math.abs(input.lift) < Math.abs(input.peakLift) ? input.peakLift : input.lift;
     const packet = {
@@ -162,6 +164,7 @@ export function createFrameController(tank, postCurrent, stirWater) {
       ...view,
       owner,
       held: false,
+      sensor: drag.id === null,
       vx: heldStill ? 0 : drag.vx,
       vy: heldStill ? 0 : drag.vy,
       spin: heldStill ? 0 : view.spin,

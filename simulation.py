@@ -125,9 +125,10 @@ class TankFrame:
     def __init__(self):
         self.x = self.y = self.vx = self.vy = self.angle = self.spin = 0.0
         self.owner = None
+        self.sensor = False
         self.deadline = self.coast_until = 0.0
 
-    def move(self, owner, held, x, y, vx, vy, angle, spin, now):
+    def move(self, owner, held, x, y, vx, vy, angle, spin, now, sensor=False):
         if self.owner and owner != self.owner and now < self.deadline:
             return False
         if not held and self.owner != owner:
@@ -139,6 +140,7 @@ class TankFrame:
         self.angle = math.remainder(angle, math.tau)
         self.spin = max(-15, min(15, spin))
         self.owner = owner if held else None
+        self.sensor = sensor
         self.deadline = now + 1.8
         self.coast_until = now + (0.27 if not held and self.spin else 0)
         return True
@@ -175,6 +177,7 @@ class TankFrame:
             "angle": round(math.remainder(self.angle, math.tau), 4),
             "spin": round(self.spin, 3),
             "owner": self.owner,
+            "sensor": self.sensor,
         }
 
 
@@ -818,7 +821,8 @@ class Handler(SimpleHTTPRequestHandler):
             frame_values = ()
             if frame_input is not None:
                 owner, held = frame_input["owner"], frame_input["held"]
-                if not isinstance(owner, str) or not 1 <= len(owner) <= 48 or not isinstance(held, bool):
+                sensor = frame_input.get("sensor", False)
+                if not isinstance(owner, str) or not 1 <= len(owner) <= 48 or not isinstance(held, bool) or not isinstance(sensor, bool):
                     raise ValueError
                 frame_values = tuple(float(frame_input[key]) for key in ("x", "y", "vx", "vy", "angle", "spin"))
             if not all(math.isfinite(value) for value in (x, y, shake, *(wave_values or ()), *frame_values)):
@@ -830,7 +834,7 @@ class Handler(SimpleHTTPRequestHandler):
             state = tank.state
             current = tank.current
             water_waves = tank.water_waves
-            accepted = not frame_values or tank.tank_frame.move(owner, held, *frame_values, time.monotonic())
+            accepted = not frame_values or tank.tank_frame.move(owner, held, *frame_values, time.monotonic(), sensor=sensor)
             if accepted:
                 current["x"] = max(-36, min(36, current["x"] + max(-14, min(14, x))))
                 current["y"] = max(-24, min(24, current["y"] + max(-10, min(10, y))))

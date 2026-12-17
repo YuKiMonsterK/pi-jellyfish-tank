@@ -1,4 +1,4 @@
-import { createFrameController } from "./tank-frame.js?v=centered-phone";
+import { createFrameController } from "./tank-frame.js?v=desktop-rotation";
 import { setupPhoneMotion } from "./tank-motion.js?v=phone-roll";
 import { createWater } from "./tank-water.js?v=local-waves";
 import { createRenderer } from "./tank-renderer.js?v=rebirth-star";
