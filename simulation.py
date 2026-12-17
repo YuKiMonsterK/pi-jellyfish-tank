@@ -226,11 +226,30 @@ def move_toward(jelly, previous, target, dt, speed):
     jelly["vx"], jelly["vy"] = dx * travel / dt, dy * travel / dt
 
 
-def drift_returned_food(pellet, now, dt, current):
-    age = now - pellet["returned_at"]
-    decay = math.exp(-2.5 * age)
-    pellet["x"] = max(52, min(188, pellet["x"] + (pellet["launch_x"] * decay + current["x"] * 0.37 + math.cos(age * 2) * 1.3) * dt))
-    pellet["y"] = max(21, min(83, pellet["y"] + (pellet["launch_y"] * decay + current["y"] * 0.25 + math.sin(age * 2) * 1.7) * dt))
+def drift_food(pellet, now, elapsed, dt, current, waves):
+    if "returned_at" not in pellet and not pellet.get("floating") and pellet["y"] < 24:
+        pellet["y"] = min(24, pellet["y"] + food_speed * dt)
+        return
+
+    pellet["floating"] = True
+    gx = math.sin(waves.gravity_angle)
+    gy = math.cos(waves.gravity_angle)
+    # Sample the wave in the same direction as the rendered water surface.
+    tangent = (pellet["x"] - 120) * gy - (pellet["y"] - 45) * gx
+    span = abs(gy) * 120 + abs(gx) * 45
+    column = round((1 + tangent / span) * (waves.columns - 1) / 2)
+    column = max(0, min(waves.columns - 1, column))
+    across = waves.push * 48
+    depth = (pellet["x"] - 120) * gx + (pellet["y"] - 45) * gy
+    down = (9 - depth) * 0.7 + waves.speeds[column] * 0.28 + math.sin(elapsed * 2) * 1.6
+    vx = current["x"] + across * gy + down * gx
+    vy = current["y"] - across * gx + down * gy
+    if "returned_at" in pellet:
+        launch = math.exp(-2.5 * max(0, now - pellet["returned_at"]))
+        vx += pellet["launch_x"] * launch
+        vy += pellet["launch_y"] * launch
+    pellet["x"] = max(52, min(188, pellet["x"] + vx * dt))
+    pellet["y"] = max(food_start_y, min(food_floor_y, pellet["y"] + vy * dt))
 
 
 def upsert_tank(database, next_state, phase):
@@ -453,7 +472,8 @@ class Tank:
             state.update(next_state)
         returned = next((pellet for pellet in state["food"] if "returned_at" in pellet), None)
         target = returned if returned and wall_time - returned["returned_at"] >= floating_food_seconds else next(
-            (pellet for pellet in state["food"] if "returned_at" not in pellet and pellet["y"] >= 24), None
+            (pellet for pellet in state["food"] if "returned_at" not in pellet
+             and (pellet.get("floating") or pellet["y"] >= 24)), None
         )
         if not jelly.get("broken"):
             previous = jelly
@@ -470,8 +490,8 @@ class Tank:
         remaining_food = list(state["food"])
         consumed = False
         for pellet in list(remaining_food):
+            drift_food(pellet, wall_time, self.elapsed, step, current, self.water_waves)
             if "returned_at" in pellet:
-                drift_returned_food(pellet, wall_time, step, self.current)
                 if (not jelly.get("broken") and wall_time - pellet["returned_at"] >= floating_food_seconds
                         and math.hypot(pellet["x"] - jelly["x"], pellet["y"] - jelly["y"]) < 6):
                     remaining_food.remove(pellet)
@@ -480,13 +500,6 @@ class Tank:
                     state.update(next_state)
                     consumed = True
                 continue
-            floating = pellet["y"] >= 24
-            sideways = current["x"] * 0.55 + (self.water_waves.push * 12 if floating else 0)
-            vertical = (54 - pellet["y"]) * 0.28 + math.sin(self.elapsed * 2) * 1.6 if floating else food_speed
-            pellet["x"] = max(52, min(188, pellet["x"] + sideways * step))
-            pellet["y"] = max(food_start_y, min(
-                food_floor_y, pellet["y"] + (vertical + current["y"] * 0.30) * step
-            ))
             if not jelly.get("broken") and math.hypot(pellet["x"] - jelly["x"], pellet["y"] - jelly["y"]) < 12:
                 remaining_food = [item for item in remaining_food if item is not pellet]
                 next_state = {
