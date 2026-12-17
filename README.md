@@ -18,6 +18,33 @@
 - Docker Compose 啟動區網版的 Nginx 和 Python。Nginx 提供網頁，並把 `/api/` 請求轉給 Python。
 - 公網版用 systemd 管理 Pi 上的 Python 服務和 SSH 反向隧道。
 
+## 系統架構
+
+```mermaid
+flowchart LR
+    LAN["區網內的手機或電腦"]
+    Remote["外網的手機或電腦"]
+    AWS["AWS 公網入口"]
+
+    subgraph Pi["Raspberry Pi"]
+        Nginx["Nginx<br/>提供網頁、轉送 API"]
+        Local["Compose 的 Python 服務<br/>魚缸模擬與 API"]
+        Public["systemd 的 Python 服務<br/>網頁、魚缸模擬與 API"]
+        LocalDB[("區網版 SQLite")]
+        PublicDB[("公網版 SQLite")]
+
+        Nginx -->|API| Local
+        Local -->|讀寫| LocalDB
+        Public -->|讀寫| PublicDB
+    end
+
+    LAN -->|"區網 IP:8080"| Nginx
+    Remote -->|HTTPS| AWS
+    AWS -->|SSH 反向隧道| Public
+```
+
+Pi 主動連到 AWS 建立 SSH 反向隧道，讓公網請求能沿隧道回到 Pi。兩種部署的 SQLite 都留在 Pi，各自使用自己的資料目錄。同一個部署內，手機和電腦登入同一帳號就會讀到同一缸。
+
 ## Implementation Process
 
 1. 一開始先做一個共用的魚缸，讓 Pi 持續算水母游動、飼料位置和碰撞。後來加了註冊和登入，每個帳號各用一份 SQLite 存自己的魚缸、日記和每日領取紀錄。
