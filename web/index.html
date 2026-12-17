@@ -6,7 +6,7 @@
   <title>Pi 水母缸</title>
   <link rel="preload" href="tank-pixel-ui.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css?v=motion-fix">
-  <script type="module" src="tank.js?v=jelly-rgb"></script>
+  <script type="module" src="tank.js?v=party-mode"></script>
 </head>
 <body>
   <main>
@@ -28,13 +28,31 @@
     <div id="private-tank" hidden>
     <div class="account-bar">
       <span id="signed-in-user"></span>
+      <a id="party-link" href="?mode=party">30 秒派對挑戰</a>
       <button type="button" id="logout">登出</button>
     </div>
+    <section id="party-panel" class="diary-panel" hidden aria-labelledby="party-heading">
+      <h2 id="party-heading">餵到牠，別晃吐</h2>
+      <p>30 秒內餵完三顆。輕傾手機或拖曳缸框帶動水流。晃太大力，水母會吐出飼料。</p>
+      <div class="controls">
+        <strong id="party-time">30 秒</strong>
+        <strong id="party-score">吃下 0 / 3</strong>
+        <span id="party-remaining">剩餘飼料 3 顆</span>
+      </div>
+      <div class="controls" id="party-actions">
+        <button type="button" id="party-start" disabled>開始挑戰</button>
+        <button type="button" id="party-feed" disabled>投餵</button>
+        <a href="?mode=party&amp;view=projector" target="_blank" rel="noopener">開啟投影畫面</a>
+        <small>跨裝置時，操作者和投影電腦請登入同一個試玩帳號。</small>
+      </div>
+      <p id="party-result" role="status"></p>
+    </section>
     <div class="tank">
       <canvas width="240" height="112" aria-label="像素風電子水母缸"></canvas>
       <button id="rebirth" type="button" hidden>重生</button>
     </div>
     <p id="tank-status" role="status"></p>
+    <div id="diary-controls">
     <div class="controls">
       <div>
         <label for="satiety">飽食度 <span id="value">—</span></label>
@@ -79,6 +97,7 @@
         <ul id="diary-list"></ul>
       </div>
     </section>
+    </div>
     </div>
   </main>
 </body>

@@ -11,6 +11,20 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
+from simulation import PartyTank
+
+
+class PartyClockTest(unittest.TestCase):
+    def test_round_stops_at_deadline(self):
+        tank = PartyTank()
+        self.addCleanup(tank.database.close)
+        tank.start_round(100)
+        self.assertEqual(tank.round_snapshot(129.5)["seconds"], 1)
+        self.assertFalse(tank.round_snapshot(130)["playing"])
+        self.assertEqual(tank.round_snapshot(130)["seconds"], 0)
+        tank.step(0.05, 130)
+        self.assertEqual(tank.elapsed, 0)
+
 
 class AccountIsolationTest(unittest.TestCase):
     def setUp(self):
@@ -71,6 +85,52 @@ class AccountIsolationTest(unittest.TestCase):
             body = response.read()
             self.assertEqual(response.code, status, body)
             return json.loads(body)
+
+    def test_party_round_is_shared_and_keeps_the_diary_tank_separate(self):
+        player, projector = self.client(), self.client()
+        creds = {"username": "party_demo", "password": "party-demo-password"}
+        user = creds["username"]
+        party = "/api/state?mode=party"
+        self.request(player, "/api/register", creds, status=201)
+        self.request(projector, "/api/login", creds)
+        self.request(player, "/api/party/feed", {}, user=user, status=409)
+        started = self.request(player, "/api/party/start", {}, user=user)
+        self.assertEqual(started["seconds"], 30)
+        self.assertTrue(self.request(projector, party)["round"]["playing"])
+        self.request(player, "/api/party/start", {}, user=user, status=409)
+
+        def wait_for(condition, timeout=8):
+            end = time.monotonic() + timeout
+            while time.monotonic() < end:
+                state = self.request(projector, party)
+                if condition(state):
+                    return state
+                time.sleep(0.1)
+            self.fail(f"Party condition timed out. Last round: {state['round']}")
+
+        for score in range(1, 4):
+            self.request(player, "/api/party/feed", {}, user=user)
+            self.request(player, "/api/party/feed", {}, user=user, status=409)
+            wait_for(lambda state: state["round"]["score"] == score)
+            if score == 1:
+                impulse = {
+                    "x": 0, "y": 0, "wave": {"force": 270, "lift": 90, "shake": 900},
+                    "frame": {"owner": "test", "held": True, "x": 0, "y": 0,
+                              "vx": 0, "vy": 0, "angle": 0, "spin": 0},
+                }
+                for _ in range(2):
+                    self.request(player, "/api/current?mode=party", impulse, user=user)
+                self.assertEqual(self.request(projector, party)["round"]["score"], 0)
+                wait_for(lambda state: state["round"]["score"] == 1, timeout=12)
+
+        result = self.request(projector, party)["round"]
+        self.assertIsNotNone(result["finishTime"])
+        self.assertFalse(result["playing"])
+        private_tank = self.request(player, "/api/state")
+        self.assertEqual(private_tank["eaten"], 0)
+        self.assertFalse(private_tank["dailyFeed"]["claimed"])
+        self.assertEqual(self.request(player, "/api/party/start", {}, user=user)["score"], 0)
+        self.assertEqual(self.request(projector, party)["round"]["remaining"], 3)
 
     def test_two_accounts_have_independent_tanks(self):
         alice, bob = self.client(), self.client()

@@ -16,6 +16,9 @@ from urllib.parse import parse_qs, urlparse
 
 accounts_lock = threading.Lock()
 tanks = {}
+party_tanks = {}
+party_seconds = 30
+party_pellets = 3
 session_seconds = 7 * 24 * 60 * 60
 secure_cookie = os.environ.get("TANK_SECURE_COOKIE") == "1"
 web_dir = Path(__file__).resolve().parent / "web"
@@ -272,9 +275,10 @@ def random_jelly_rgb(previous=None):
 
 
 def load(tank_dir):
-    tank_dir.mkdir(parents=True, exist_ok=True)
+    if tank_dir is not None:
+        tank_dir.mkdir(parents=True, exist_ok=True)
     database = sqlite3.connect(
-        tank_dir / "tank.sqlite3",
+        ":memory:" if tank_dir is None else tank_dir / "tank.sqlite3",
         check_same_thread=False
     )
 
@@ -431,7 +435,8 @@ def submit_diary_entry(database, state, elapsed, content):
 
 class Tank:
     def __init__(self, account_id):
-        self.database, self.state, self.elapsed = load(data_dir / "accounts" / str(account_id))
+        tank_dir = None if account_id is None else data_dir / "accounts" / str(account_id)
+        self.database, self.state, self.elapsed = load(tank_dir)
         self.lock = threading.Lock()
         self.current = {"x": 0.0, "y": 0.0}
         self.water_waves = WaterWaves()
@@ -539,17 +544,72 @@ class Tank:
             self.last_save = now
 
 
+class PartyTank(Tank):
+    def __init__(self):
+        super().__init__(None)
+        self.deadline = 0
+        self.started = False
+        self.remaining = party_pellets
+        self.finish_time = None
+
+    def score(self):
+        return self.state["eaten"] - sum("returned_at" in pellet for pellet in self.state["food"])
+
+    def playing(self, now):
+        return now < self.deadline and self.finish_time is None
+
+    def start_round(self, now):
+        self.state.update(food=[], satiety=80, eaten=0, jelly=swimming_pose(0),
+                          generation=self.state.get("generation", 0) + 1)
+        self.elapsed = 0
+        self.current = {"x": 0.0, "y": 0.0}
+        self.water_waves = WaterWaves()
+        self.tank_frame = TankFrame()
+        self.shake_pressure = 0
+        self.remaining = party_pellets
+        self.started = True
+        self.finish_time = None
+        self.deadline = now + party_seconds
+
+    def step(self, step, now):
+        round_step = min(step, now - (self.deadline - party_seconds))
+        if self.playing(now) and round_step > 0:
+            super().step(round_step, now)
+            if self.score() == party_pellets:
+                self.finish_time = round(party_seconds - (self.deadline - now), 1)
+
+    def update_daily_satiety(self, today):
+        pass
+
+    def round_snapshot(self, now):
+        return {
+            "playing": self.playing(now),
+            "started": self.started,
+            "seconds": max(0, math.ceil(self.deadline - now)) if self.finish_time is None else 0,
+            "remaining": self.remaining,
+            "score": self.score(),
+            "finishTime": self.finish_time,
+        }
+
+
 def simulate():
     previous_tick = time.monotonic()
     while True:
         now = time.monotonic()
         with accounts_lock:
-            active_tanks = list(tanks.values())
+            active_tanks = [*tanks.values(), *party_tanks.values()]
         for tank in active_tanks:
             with tank.lock:
                 tank.step(now - previous_tick, now)
         previous_tick = now
         time.sleep(0.05)
+
+
+def party_tank_for(tank):
+    with accounts_lock:
+        if tank not in party_tanks:
+            party_tanks[tank] = PartyTank()
+        return party_tanks[tank]
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -659,7 +719,8 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
         if path not in {"/api/session", "/api/state", "/api/stream", "/api/diary"}:
             if path in {"/", "/index.html", "/tank.js", "/tank-frame.js", "/tank-motion.js", "/tank-renderer.js", "/tank-water.js", "/style.css", "/tank-pixel-ui.woff2", "/Cubic_11.ttf"}:
                 super().do_GET()
@@ -677,11 +738,12 @@ class Handler(SimpleHTTPRequestHandler):
         if self.headers.get("X-Tank-Account", username) != username:
             self.reply(401, {"error": "帳號已切換，請重新登入"})
             return
+        party = parse_qs(parsed.query).get("mode") == ["party"]
         if path == "/api/state":
-            self.reply(200, self.tank_snapshot(tank))
+            self.reply(200, self.tank_snapshot(party_tank_for(tank) if party else tank))
             return
         if path == "/api/stream":
-            self.stream_tank(username, tank)
+            self.stream_tank(username, tank, party)
             return
         if path == "/api/diary":
             with tank.lock:
@@ -705,7 +767,7 @@ class Handler(SimpleHTTPRequestHandler):
                 "jelly": state["jelly"].copy(),
                 "debug": debug_enabled,
                 "food": [pellet.copy() for pellet in state["food"]],
-                "dailyFeed": daily_feed_status(tank.database),
+                "dailyFeed": None if isinstance(tank, PartyTank) else daily_feed_status(tank.database),
                 "bursts": [
                     {"x": burst["x"], "y": burst["y"], "age": round(max(0, now - burst["started"]), 3),
                      "crushSeconds": crush_seconds, "generation": burst.get("generation", 0),
@@ -713,10 +775,12 @@ class Handler(SimpleHTTPRequestHandler):
                     for burst in state.get("bursts", [])
                 ],
             }
+            if isinstance(tank, PartyTank):
+                snapshot["round"] = tank.round_snapshot(time.monotonic())
         snapshot.pop("extra_jellyfish", None)
         return snapshot
 
-    def stream_tank(self, username, tank):
+    def stream_tank(self, username, tank, party):
         if parse_qs(urlparse(self.path).query).get("account") != [username]:
             self.reply(401, {"error": "帳號已切換，請重新登入"})
             return
@@ -726,9 +790,10 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
         self.connection.settimeout(5)
+        view = party_tank_for(tank) if party else tank
         try:
             while self.account() == (username, tank):
-                snapshot = self.tank_snapshot(tank)
+                snapshot = self.tank_snapshot(view)
                 data = json.dumps(snapshot, separators=(",", ":")).encode()
                 self.wfile.write(b"data: " + data + b"\n\n")
                 frame = snapshot["frame"]
@@ -760,7 +825,11 @@ class Handler(SimpleHTTPRequestHandler):
             self.reply(200, {}, self.cookie("", 0))
             return
         if path == "/api/current":
-            self.adjust_current(tank)
+            party = parse_qs(parsed.query).get("mode") == ["party"]
+            self.adjust_current(party_tank_for(tank) if party else tank)
+            return
+        if path in {"/api/party/start", "/api/party/feed"}:
+            self.play_party(party_tank_for(tank), path)
             return
         if path in {"/api/debug/satiety-up", "/api/debug/satiety-down", "/api/debug/reset-diary"}:
             self.debug_tank(tank, path)
@@ -775,6 +844,21 @@ class Handler(SimpleHTTPRequestHandler):
             self.reply(403, {"error": "請透過送出每日日記領取飼料"})
             return
         self.reply(404, {})
+
+    def play_party(self, tank, path):
+        with tank.lock:
+            now = time.monotonic()
+            playing = tank.playing(now)
+            accepted = False
+            if path == "/api/party/start" and not playing:
+                tank.start_round(now)
+                accepted = True
+            elif path == "/api/party/feed" and playing and tank.remaining > 0 and not tank.state["food"]:
+                tank.state["food"].append({"x": feeder_x, "y": food_start_y})
+                tank.remaining -= 1
+                accepted = True
+            snapshot = tank.round_snapshot(now)
+        self.reply(200 if accepted else 409, snapshot)
 
     def submit_diary(self, tank, query):
         if query:
@@ -869,6 +953,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.reply(400, {"error": "invalid current"})
             return
         with tank.lock:
+            party = isinstance(tank, PartyTank)
+            if party and not tank.playing(time.monotonic()):
+                self.reply(409, tank.current)
+                return
             state = tank.state
             current = tank.current
             water_waves = tank.water_waves
@@ -888,7 +976,7 @@ class Handler(SimpleHTTPRequestHandler):
                             tank.shake_pressure += max(0, impact - 45)
                         full = state["satiety"] == 100 and not returned
                         threshold = full_shake_threshold if full else burst_threshold(state["satiety"])
-                        if tank.shake_pressure >= threshold:
+                        if tank.shake_pressure >= threshold and (not party or full):
                             tank.shake_pressure = 0
                             jelly = state["jelly"]
                             if full:

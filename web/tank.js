@@ -22,6 +22,26 @@ const accountStatus = document.querySelector("#account-status");
 const privateTank = document.querySelector("#private-tank");
 const logout = document.querySelector("#logout");
 const debugPanel = document.querySelector("#tank-debug");
+const pageQuery = new URLSearchParams(location.search);
+const partyMode = pageQuery.get("mode") === "party";
+const projector = partyMode && pageQuery.get("view") === "projector";
+const modeQuery = partyMode ? "?mode=party" : "";
+const partyStart = document.querySelector("#party-start");
+const partyFeed = document.querySelector("#party-feed");
+const partyResult = document.querySelector("#party-result");
+let partyRequestPending = false;
+
+if (partyMode) {
+  document.querySelector("#party-panel").hidden = false;
+  document.querySelector("#diary-controls").hidden = true;
+  const partyLink = document.querySelector("#party-link");
+  partyLink.href = location.pathname;
+  partyLink.textContent = "返回日記水母缸";
+}
+if (projector) {
+  document.querySelector("#party-actions").style.display = "none";
+  document.querySelector(".tank").style.pointerEvents = "none";
+}
 let username;
 let updatingDebug = false;
 
@@ -58,7 +78,7 @@ const noFlow = { x: 0, y: 0 };
 
 const water = createWater(canvas);
 const frame = createFrameController(document.querySelector(".tank"), postCurrent, water.stir);
-const motion = setupPhoneMotion(frame);
+const motion = projector ? null : setupPhoneMotion(frame);
 const draw = createRenderer(canvas, water);
 
 async function tankRequest(path, options = {}) {
@@ -81,7 +101,8 @@ function resizeTank() {
 }
 
 function postCurrent(impulse) {
-  return tankRequest("/api/current", {
+  if (projector) return Promise.resolve();
+  return tankRequest("/api/current" + modeQuery, {
     method: "POST",
     signal: AbortSignal.timeout(2000),
     headers: { "Content-Type": "application/json" },
@@ -203,6 +224,45 @@ function animate(now) {
 }
 
 let rebirthing = false;
+function updateParty(round, food) {
+  document.querySelector("#party-time").textContent = `${round.started ? round.seconds : 30} 秒`;
+  document.querySelector("#party-score").textContent = `吃下 ${round.score} / 3`;
+  document.querySelector("#party-remaining").textContent = `剩餘飼料 ${round.remaining} 顆`;
+  partyStart.disabled = partyRequestPending || round.playing;
+  partyStart.textContent = round.started && !round.playing ? "下一局" : "開始挑戰";
+  partyFeed.disabled = partyRequestPending || !round.playing || round.remaining === 0 || food.length > 0;
+  if (round.finishTime !== null) {
+    partyResult.textContent = `挑戰成功！用時 ${round.finishTime} 秒。`;
+  } else if (round.started && !round.playing) {
+    partyResult.textContent = `時間到！吃下 ${round.score} 顆。`;
+  } else if (round.playing) {
+    partyResult.textContent = food.some(pellet => pellet.returned_at) ? "吐出一顆！等水母游回去吃。"
+      : food.length > 0 ? "飼料在缸裡，等水母吃到再餵下一顆。" : "";
+  } else {
+    partyResult.textContent = "等待開始";
+  }
+}
+
+async function playParty(action) {
+  partyRequestPending = true;
+  partyStart.disabled = true;
+  partyFeed.disabled = true;
+  try {
+    const response = await tankRequest("/api/party/" + action, {
+      method: "POST",
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok && response.status !== 409) throw new Error();
+  } catch {
+    status.textContent = "操作未確認，請等魚缸同步後再試。";
+  } finally {
+    partyRequestPending = false;
+  }
+}
+
+partyStart.addEventListener("click", () => playParty("start"));
+partyFeed.addEventListener("click", () => playParty("feed"));
+
 function applyTankState(state) {
   const receivedAt = performance.now();
   state.receivedAt = receivedAt / 1000;
@@ -212,6 +272,11 @@ function applyTankState(state) {
   trackReaction(state);
   latestState = state;
   connected = true;
+  if (state.round) {
+    updateParty(state.round, state.food);
+    status.textContent = "";
+    return;
+  }
   debugPanel.hidden = !state.debug;
   meter.value = state.satiety;
   value.textContent = state.satiety + " / 100";
@@ -269,7 +334,8 @@ function startTankSync() {
     refresh();
     return;
   }
-  const stream = new EventSource("/api/stream?account=" + encodeURIComponent(username));
+  const stream = new EventSource("/api/stream?account=" + encodeURIComponent(username) +
+    (partyMode ? "&mode=party" : ""));
   let deadline = setTimeout(usePolling, 5000);
   function usePolling() {
     clearTimeout(deadline);
@@ -287,7 +353,7 @@ function startTankSync() {
 async function refresh() {
   const startedAt = performance.now();
   try {
-    const response = await tankRequest("/api/state", { signal: AbortSignal.timeout(5000) });
+    const response = await tankRequest("/api/state" + modeQuery, { signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error();
     const state = await response.json();
     applyTankState(state);
@@ -296,6 +362,8 @@ async function refresh() {
     status.classList.remove("is-warning");
     diarySubmit.disabled = true;
     rebirth.disabled = true;
+    partyStart.disabled = true;
+    partyFeed.disabled = true;
     status.textContent = "無法連到水母缸，正在重試。";
   } finally {
     const shared = latestState?.frame;
@@ -422,7 +490,7 @@ async function start() {
     resizeTank();
     requestAnimationFrame(animate);
     startTankSync();
-    motion.enable();
+    motion?.enable();
   } catch {
     accountPanel.hidden = false;
     accountStatus.textContent = "無法連到水母缸，請稍後再試。";
