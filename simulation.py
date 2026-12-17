@@ -12,7 +12,7 @@ from datetime import datetime
 from http.cookies import CookieError, SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 accounts_lock = threading.Lock()
 tanks = {}
@@ -48,7 +48,7 @@ shopkeeper_reply_already_claimed = "店主收到這篇日記了。今天的飼�
 crush_seconds = 0.8
 fragment_seconds = 5.0
 floating_food_seconds = 5.0
-burst_threshold = 2100
+burst_threshold = 1200
 full_shake_threshold = 950
 
 
@@ -616,7 +616,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
-        if path not in {"/api/session", "/api/state", "/api/diary"}:
+        if path not in {"/api/session", "/api/state", "/api/stream", "/api/diary"}:
             if path in {"/", "/index.html", "/tank.js", "/tank-frame.js", "/tank-motion.js", "/tank-renderer.js", "/tank-water.js", "/style.css", "/tank-pixel-ui.woff2", "/Cubic_11.ttf"}:
                 super().do_GET()
             else:
@@ -634,24 +634,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.reply(401, {"error": "帳號已切換，請重新登入"})
             return
         if path == "/api/state":
-            with tank.lock:
-                state = tank.state
-                now = time.time()
-                snapshot = {
-                    **state,
-                    "flow": {axis: round(speed, 3) for axis, speed in tank.current.items()},
-                    "wave": tank.water_waves.snapshot(),
-                    "frame": tank.tank_frame.snapshot(),
-                    "jelly": state["jelly"].copy(),
-                    "food": [pellet.copy() for pellet in state["food"]],
-                    "dailyFeed": daily_feed_status(tank.database),
-                    "bursts": [
-                        {"x": burst["x"], "y": burst["y"], "age": round(max(0, now - burst["started"]), 3),
-                         "crushSeconds": crush_seconds, "generation": burst.get("generation", 0)}
-                        for burst in state.get("bursts", [])
-                    ],
-                }
-            self.reply(200, snapshot)
+            self.reply(200, self.tank_snapshot(tank))
+            return
+        if path == "/api/stream":
+            self.stream_tank(username, tank)
             return
         if path == "/api/diary":
             with tank.lock:
@@ -662,6 +648,47 @@ class Handler(SimpleHTTPRequestHandler):
             self.reply(200, payload)
             return
         self.reply(404, {})
+
+    def tank_snapshot(self, tank):
+        with tank.lock:
+            state = tank.state
+            now = time.time()
+            snapshot = {
+                **state,
+                "flow": {axis: round(speed, 3) for axis, speed in tank.current.items()},
+                "wave": tank.water_waves.snapshot(),
+                "frame": tank.tank_frame.snapshot(),
+                "jelly": state["jelly"].copy(),
+                "food": [pellet.copy() for pellet in state["food"]],
+                "dailyFeed": daily_feed_status(tank.database),
+                "bursts": [
+                    {"x": burst["x"], "y": burst["y"], "age": round(max(0, now - burst["started"]), 3),
+                     "crushSeconds": crush_seconds, "generation": burst.get("generation", 0)}
+                    for burst in state.get("bursts", [])
+                ],
+            }
+        return snapshot
+
+    def stream_tank(self, username, tank):
+        if parse_qs(urlparse(self.path).query).get("account") != [username]:
+            self.reply(401, {"error": "帳號已切換，請重新登入"})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        self.connection.settimeout(5)
+        try:
+            while self.account() == (username, tank):
+                snapshot = self.tank_snapshot(tank)
+                data = json.dumps(snapshot, separators=(",", ":")).encode()
+                self.wfile.write(b"data: " + data + b"\n\n")
+                frame = snapshot["frame"]
+                moving = frame["owner"] or frame["angle"] or frame["x"] or frame["y"]
+                time.sleep(0.06 if moving or snapshot["bursts"] else 0.15)
+        except (ConnectionError, TimeoutError):
+            pass
 
     def do_HEAD(self):
         self.send_error(405)
@@ -783,7 +810,7 @@ class Handler(SimpleHTTPRequestHandler):
                     if frame_values and not state["jelly"].get("broken"):
                         force, lift = wave_values
                         impact = math.hypot(min(270, abs(force)), min(90, abs(lift)) * 1.8)
-                        impact = max(impact, min(270, shake))
+                        impact = max(impact, min(900, shake))
                         now = time.time()
                         returned = next((pellet for pellet in state["food"] if "returned_at" in pellet), None)
                         if not returned or now - returned["returned_at"] > 1.5:

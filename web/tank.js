@@ -1,4 +1,4 @@
-import { createFrameController } from "./tank-frame.js?v=phone-roll";
+import { createFrameController } from "./tank-frame.js?v=sync-stream";
 import { setupPhoneMotion } from "./tank-motion.js?v=phone-roll";
 import { createWater } from "./tank-water.js?v=local-waves";
 import { createRenderer } from "./tank-renderer.js?v=rebirth-star";
@@ -201,47 +201,71 @@ function animate(now) {
 }
 
 let rebirthing = false;
+function applyTankState(state) {
+  const receivedAt = performance.now();
+  state.receivedAt = receivedAt / 1000;
+  state.frame.receivedAt = receivedAt;
+  if (latestState && !state.jelly.broken &&
+      (latestState.jelly.broken || latestState.generation !== state.generation)) pose = undefined;
+  trackReaction(state);
+  latestState = state;
+  connected = true;
+  meter.value = state.satiety;
+  value.textContent = state.satiety + " / 100";
+  const burst = state.bursts?.at(-1);
+  const crushing = Boolean(state.jelly.broken && !state.jelly.starved && burst && burst.age < (burst.crushSeconds ?? 0.28));
+  rebirth.hidden = !state.jelly.broken || crushing;
+  rebirth.disabled = rebirthing;
+  updateFeedUI(state.dailyFeed);
+
+  const nextFeedKey = `${state.dailyFeed?.date ?? ""}:${Boolean(state.dailyFeed?.claimed)}`;
+  if (nextFeedKey !== lastFeedKey) {
+    lastFeedKey = nextFeedKey;
+    loadDiary();
+  }
+
+  status.classList.toggle("is-warning", crushing);
+  if (crushing) {
+    status.textContent = "阿巴，撒呦那啦！";
+  } else if (state.food.some(pellet => pellet.returned_at)) {
+    status.textContent = "水母吐出的飼料正在水裡漂浮";
+  } else if (state.food.length > 0) {
+    status.textContent = "飼料已由投餵口投入魚缸";
+  } else if (noticeText && performance.now() < noticeUntil) {
+    status.textContent = noticeText;
+  } else {
+    noticeText = "";
+    status.textContent = "";
+  }
+}
+
+function startTankSync() {
+  if (!window.EventSource) {
+    refresh();
+    return;
+  }
+  const stream = new EventSource("/api/stream?account=" + encodeURIComponent(username));
+  let deadline = setTimeout(usePolling, 5000);
+  function usePolling() {
+    clearTimeout(deadline);
+    stream.close();
+    refresh();
+  }
+  stream.onerror = usePolling;
+  stream.onmessage = event => {
+    clearTimeout(deadline);
+    deadline = setTimeout(usePolling, 5000);
+    applyTankState(JSON.parse(event.data));
+  };
+}
+
 async function refresh() {
   const startedAt = performance.now();
   try {
     const response = await tankRequest("/api/state", { signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error();
     const state = await response.json();
-    const receivedAt = performance.now();
-    state.receivedAt = receivedAt / 1000;
-    state.frame.receivedAt = receivedAt;
-    if (latestState && !state.jelly.broken &&
-        (latestState.jelly.broken || latestState.generation !== state.generation)) pose = undefined;
-    trackReaction(state);
-    latestState = state;
-    connected = true;
-    meter.value = state.satiety;
-    value.textContent = state.satiety + " / 100";
-    const burst = state.bursts?.at(-1);
-    const crushing = Boolean(state.jelly.broken && !state.jelly.starved && burst && burst.age < (burst.crushSeconds ?? 0.28));
-    rebirth.hidden = !state.jelly.broken || crushing;
-    rebirth.disabled = rebirthing;
-    updateFeedUI(state.dailyFeed);
-
-    const nextFeedKey = `${state.dailyFeed?.date ?? ""}:${Boolean(state.dailyFeed?.claimed)}`;
-    if (nextFeedKey !== lastFeedKey) {
-      lastFeedKey = nextFeedKey;
-      loadDiary();
-    }
-
-    status.classList.toggle("is-warning", crushing);
-    if (crushing) {
-      status.textContent = "阿巴，撒呦那啦！";
-    } else if (state.food.some(pellet => pellet.returned_at)) {
-      status.textContent = "水母吐出的飼料正在水裡漂浮";
-    } else if (state.food.length > 0) {
-      status.textContent = "飼料已由投餵口投入魚缸";
-    } else if (noticeText && performance.now() < noticeUntil) {
-      status.textContent = noticeText;
-    } else {
-      noticeText = "";
-      status.textContent = "";
-    }
+    applyTankState(state);
   } catch {
     connected = false;
     status.classList.remove("is-warning");
@@ -372,7 +396,7 @@ async function start() {
     narrowScreen.addEventListener("change", resizeTank);
     resizeTank();
     requestAnimationFrame(animate);
-    refresh();
+    startTankSync();
     motion.enable();
   } catch {
     accountPanel.hidden = false;

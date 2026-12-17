@@ -128,9 +128,13 @@ export function createFrameController(tank, postCurrent, stirWater) {
     view.angle += turn;
     view.x = nextX;
     view.y = nextY;
-    input.force += turn * 390 - shiftX * 1.6;
-    input.lift -= shiftY * 1.8;
-    stirWater(turn * 390 - shiftX * 1.6, -shiftY * 1.8);
+    const force = turn * 390 - shiftX * 1.6;
+    const lift = -shiftY * 1.8;
+    input.force += force;
+    input.lift += lift;
+    // Count the strength of each swing before opposite directions cancel out.
+    input.shake += Math.max(0, Math.hypot(force, lift * 1.8) - 650 * dt);
+    stirWater(force, lift);
     input.x += turn * 18 - shiftX * 0.55;
     input.y -= shiftY * 0.55;
     drag.x = event.clientX;

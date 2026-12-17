@@ -135,6 +135,42 @@ class AccountIsolationTest(unittest.TestCase):
         self.request(alice, "/api/login", alice_credentials)
         self.assertEqual(self.request(alice, "/api/session"), {"username": "alice"})
 
+    def test_stream_updates_same_account_and_combined_shakes_burst(self):
+        operator, observer, other = self.client(), self.client(), self.client()
+        credentials = {"username": "swinger", "password": "swinger-demo-password"}
+        self.request(operator, "/api/register", credentials, status=201)
+        self.request(observer, "/api/login", credentials)
+        self.request(other, "/api/register", {**credentials, "username": "other"}, status=201)
+        self.request(other, "/api/stream?account=swinger", status=401)
+
+        def read_state(stream):
+            line = stream.readline()
+            self.assertTrue(line.startswith(b"data: "), line)
+            self.assertEqual(stream.readline(), b"\n")
+            return json.loads(line[6:])
+
+        with observer.open(self.base + "/api/stream?account=swinger", timeout=2) as stream:
+            self.assertEqual(stream.headers["X-Accel-Buffering"], "no")
+            self.assertFalse(read_state(stream)["jelly"].get("broken"))
+            packet = {
+                "x": 0, "y": 0,
+                "wave": {"force": 0, "lift": 0, "shake": 40},
+                "frame": {"owner": "swing-tab", "held": True, "x": 0.1, "y": 0,
+                          "vx": 0, "vy": 0, "angle": 0, "spin": 0},
+            }
+            self.request(operator, "/api/current", packet, user="swinger")
+            self.assertFalse(read_state(stream)["jelly"].get("broken"))
+            packet["wave"]["shake"] = 800
+            for _ in range(2):
+                self.request(operator, "/api/current", packet, user="swinger")
+            for _ in range(5):
+                state = read_state(stream)
+                if state["jelly"].get("broken"):
+                    break
+            self.assertTrue(state["jelly"].get("broken"))
+            self.assertTrue(state["bursts"])
+            self.assertFalse(self.request(other, "/api/state")["jelly"].get("broken"))
+
 
 if __name__ == "__main__":
     unittest.main()
