@@ -19,7 +19,7 @@ export function createFrameController(tank, postCurrent, stirWater) {
     const fixed = drag?.id === null || touchScreen.matches;
     tank.style.setProperty("--tank-x", (fixed ? 0 : view.x * innerWidth) + "px");
     tank.style.setProperty("--tank-y", (fixed ? 0 : view.y * innerHeight) + "px");
-    tank.style.setProperty("--tank-angle", (fixed ? 0 : view.angle) + "rad");
+    tank.style.setProperty("--tank-angle", (drag?.id === null ? sensorAngle : view.angle) + "rad");
   }
 
   function flush(now) {

@@ -6,7 +6,7 @@
   <title>Pi 水母缸</title>
   <link rel="preload" href="tank-pixel-ui.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css?v=motion-fix">
-  <script type="module" src="tank.js?v=sync-stream"></script>
+  <script type="module" src="tank.js?v=debug-controls"></script>
 </head>
 <body>
   <main>
@@ -42,6 +42,14 @@
       </div>
       <div id="daily-feed-status" class="feed-badge">今日飼料：讀取中</div>
     </div>
+    <details id="tank-debug" class="diary-panel" hidden>
+      <summary>魚缸調試</summary>
+      <div class="controls">
+        <button type="button" data-debug="satiety-down">飽食度 −20</button>
+        <button type="button" data-debug="satiety-up">飽食度 +20</button>
+        <button type="button" data-debug="reset-diary">重置今日領取次數</button>
+      </div>
+    </details>
 
     <section class="diary-panel" aria-labelledby="diary-heading">
       <h2 id="diary-heading">每日日記與店主櫃台</h2>

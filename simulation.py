@@ -49,6 +49,7 @@ crush_seconds = 0.8
 fragment_seconds = 5.0
 floating_food_seconds = 5.0
 full_shake_threshold = 950
+debug_enabled = os.environ.get("TANK_DEBUG") == "1"
 
 
 def burst_threshold(satiety):
@@ -663,6 +664,7 @@ class Handler(SimpleHTTPRequestHandler):
                 "wave": tank.water_waves.snapshot(),
                 "frame": tank.tank_frame.snapshot(),
                 "jelly": state["jelly"].copy(),
+                "debug": debug_enabled,
                 "food": [pellet.copy() for pellet in state["food"]],
                 "dailyFeed": daily_feed_status(tank.database),
                 "bursts": [
@@ -671,6 +673,7 @@ class Handler(SimpleHTTPRequestHandler):
                     for burst in state.get("bursts", [])
                 ],
             }
+        snapshot.pop("extra_jellyfish", None)
         return snapshot
 
     def stream_tank(self, username, tank):
@@ -719,6 +722,9 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/current":
             self.adjust_current(tank)
             return
+        if path in {"/api/debug/satiety-up", "/api/debug/satiety-down", "/api/debug/reset-diary"}:
+            self.debug_tank(tank, path)
+            return
         if path == "/api/rebirth":
             self.rebirth(tank)
             return
@@ -761,6 +767,25 @@ class Handler(SimpleHTTPRequestHandler):
             "dailyFeed": daily_feed,
         })
 
+
+    def debug_tank(self, tank, path):
+        if not debug_enabled:
+            self.reply(403, {"error": "調試功能未啟用"})
+            return
+        with tank.lock:
+            if path.endswith("/reset-diary"):
+                with tank.database:
+                    tank.database.execute("DELETE FROM daily_claims WHERE claim_date = ?", (local_now().date().isoformat(),))
+            else:
+                state = tank.state
+                change = 20 if path.endswith("-up") else -20
+                state["satiety"] = max(0, min(100, state["satiety"] + change))
+                if state["satiety"] and state["jelly"].get("starved"):
+                    state["jelly"] = swimming_pose(tank.elapsed)
+                elif not state["satiety"] and not state["jelly"].get("broken"):
+                    state["jelly"].update(broken=True, starved=True)
+                save(tank.database, state, tank.elapsed)
+        self.reply(200, {})
 
     def rebirth(self, tank):
         with tank.lock:

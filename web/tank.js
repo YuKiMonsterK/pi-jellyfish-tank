@@ -1,4 +1,4 @@
-import { createFrameController } from "./tank-frame.js?v=sync-stream";
+import { createFrameController } from "./tank-frame.js?v=centered-phone";
 import { setupPhoneMotion } from "./tank-motion.js?v=phone-roll";
 import { createWater } from "./tank-water.js?v=local-waves";
 import { createRenderer } from "./tank-renderer.js?v=rebirth-star";
@@ -21,7 +21,9 @@ const accountForm = document.querySelector("#account-form");
 const accountStatus = document.querySelector("#account-status");
 const privateTank = document.querySelector("#private-tank");
 const logout = document.querySelector("#logout");
+const debugPanel = document.querySelector("#tank-debug");
 let username;
+let updatingDebug = false;
 
 let latestState;
 let reaction;
@@ -210,6 +212,7 @@ function applyTankState(state) {
   trackReaction(state);
   latestState = state;
   connected = true;
+  debugPanel.hidden = !state.debug;
   meter.value = state.satiety;
   value.textContent = state.satiety + " / 100";
   const burst = state.bursts?.at(-1);
@@ -238,6 +241,28 @@ function applyTankState(state) {
     status.textContent = "";
   }
 }
+
+debugPanel.addEventListener("click", async event => {
+  const action = event.target.dataset.debug;
+  if (!action || !connected || updatingDebug) return;
+  updatingDebug = true;
+  try {
+    const response = await tankRequest("/api/debug/" + action, {
+      method: "POST",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) {
+      const data = await response.json();
+      setNotice(data.error ?? "調試操作失敗。");
+      return;
+    }
+    setNotice(action === "reset-diary" ? "今日飼料領取次數已重置。" : "飽食度已調整。");
+  } catch {
+    setNotice("操作逾時，請先查看魚缸狀態。");
+  } finally {
+    updatingDebug = false;
+  }
+});
 
 function startTankSync() {
   if (!window.EventSource) {

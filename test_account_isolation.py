@@ -21,7 +21,7 @@ class AccountIsolationTest(unittest.TestCase):
         self.base = f"http://127.0.0.1:{self.port}"
         self.start_server()
 
-    def start_server(self):
+    def start_server(self, debug=False):
         server = subprocess.Popen(
             [sys.executable, str(Path(__file__).with_name("simulation.py"))],
             env={
@@ -30,6 +30,7 @@ class AccountIsolationTest(unittest.TestCase):
                 "TANK_HOST": "127.0.0.1",
                 "TANK_PORT": str(self.port),
                 "TANK_SECURE_COOKIE": "0",
+                "TANK_DEBUG": "1" if debug else "0",
             },
             stdout=subprocess.DEVNULL,
         )
@@ -134,6 +135,31 @@ class AccountIsolationTest(unittest.TestCase):
         self.assertEqual(self.request(bob, "/api/session"), {"username": "bob"})
         self.request(alice, "/api/login", alice_credentials)
         self.assertEqual(self.request(alice, "/api/session"), {"username": "alice"})
+
+    def test_debug_controls_require_opt_in_and_preserve_diary(self):
+        username = "keeper"
+        client = self.client()
+        self.request(client, "/api/register", {
+            "username": username, "password": "keeper-demo-password",
+        }, status=201)
+        self.request(client, "/api/debug/satiety-up", {}, user=username, status=403)
+        self.request(client, "/api/jellyfish", {}, user=username, status=404)
+        self.stop_server(self.server)
+        self.start_server(debug=True)
+
+        self.request(client, "/api/debug/satiety-up", {}, user=username)
+        self.assertEqual(self.request(client, "/api/state")["satiety"], 80)
+        self.request(client, "/api/debug/satiety-down", {}, user=username)
+        self.assertEqual(self.request(client, "/api/state")["satiety"], 60)
+
+        first = self.request(client, "/api/diary", {"content": "before reset"}, user=username, status=201)
+        self.assertTrue(first["rewardClaimed"])
+        self.request(client, "/api/debug/reset-diary", {}, user=username)
+        history = self.request(client, "/api/diary")
+        self.assertFalse(history["dailyFeed"]["claimed"])
+        self.assertEqual([entry["content"] for entry in history["entries"]], ["before reset"])
+        second = self.request(client, "/api/diary", {"content": "after reset"}, user=username, status=201)
+        self.assertTrue(second["rewardClaimed"])
 
     def test_stream_updates_same_account_and_combined_shakes_burst(self):
         operator, observer, other = self.client(), self.client(), self.client()

@@ -15,6 +15,7 @@ services:
     environment:
       - TZ=${TZ:-CST-8}
       - TANK_HOST=0.0.0.0
+      - TANK_DEBUG=${TANK_DEBUG:-0}
       - TANK_SECURE_COOKIE=${TANK_SECURE_COOKIE:-0}
     volumes:
       - ./simulation.py:/app/simulation.py:ro
