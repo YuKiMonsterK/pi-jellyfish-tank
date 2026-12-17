@@ -8,7 +8,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from datetime import datetime
+from datetime import date, datetime
 from http.cookies import CookieError, SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -411,12 +411,27 @@ class Tank:
         self.tank_frame = TankFrame()
         self.shake_pressure = 0.0
         self.last_save = time.monotonic()
+        self.satiety_date = date.fromisoformat(self.state["satiety_date"]) if "satiety_date" in self.state else None
+
+    def update_daily_satiety(self, today):
+        if self.satiety_date is not None and today <= self.satiety_date:
+            return
+        days = (today - self.satiety_date).days if self.satiety_date is not None else 0
+        next_state = {
+            **self.state,
+            "satiety": max(0, self.state["satiety"] - days * 10),
+            "satiety_date": today.isoformat(),
+        }
+        save(self.database, next_state, self.elapsed)
+        self.state.update(next_state)
+        self.satiety_date = today
 
     def step(self, step, now):
         state = self.state
         current = self.current
         database = self.database
         self.elapsed += step
+        self.update_daily_satiety(local_now().date())
         previous_angle = state["jelly"].get("angle", 0.0)
         decay = math.exp(-2.1 * step)
         current["x"] *= decay
