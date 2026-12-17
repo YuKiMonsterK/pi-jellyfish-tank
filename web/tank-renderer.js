@@ -23,7 +23,12 @@ export function createRenderer(canvas, water) {
     { O: "#316c72", P: "#83dcc8", H: "#ddfff2", D: "#184c58", T: "#46a994" },
     { O: "#a55d53", P: "#f5ac87", H: "#fff0c8", D: "#733d54", T: "#d77c77" },
   ];
-  const jellyColors = (generation = 0) => jellyPalettes[generation % jellyPalettes.length];
+  function jellyColors(generation = 0, rgb) {
+    if (!rgb) return jellyPalettes[generation % jellyPalettes.length];
+    const shade = (factor, offset = 0) =>
+      `rgb(${rgb.map(channel => Math.round(channel * factor + offset)).join(", ")})`;
+    return { O: shade(0.48), P: shade(1), H: shade(0.45, 140), D: shade(0.29), T: shade(0.76) };
+  }
 
   function drawSurface(height, now) {
     pixel(0, 0, canvas.width, height, "#cdf2fa");
@@ -117,14 +122,14 @@ export function createRenderer(canvas, water) {
     }
   }
 
-  function drawRotatingJelly(jelly, x, y, size, generation) {
+  function drawRotatingJelly(jelly, x, y, size, generation, rgb) {
     const centerX = jellySprite.width / 2;
     const centerY = 34;
     jellyCtx.clearRect(0, 0, jellySprite.width, jellySprite.height);
     drawJelly({ ...jelly, x: centerX, y: centerY }, (px, py, w, h, color) => {
       jellyCtx.fillStyle = color;
       jellyCtx.fillRect(Math.round(px), Math.round(py), w, h);
-    }, jellyColors(generation));
+    }, jellyColors(generation, rgb));
     ctx.save();
     ctx.translate(Math.round(x), Math.round(y));
     ctx.rotate(jelly.angle);
@@ -136,7 +141,7 @@ export function createRenderer(canvas, water) {
 
   function drawFragments(bursts, ageOffset, sceneX, sceneY) {
     for (const burst of bursts) {
-      const colors = jellyColors(burst.generation);
+      const colors = jellyColors(burst.generation, burst.jellyRgb);
       const age = burst.age + ageOffset - (burst.crushSeconds ?? 0.28);
       if (age < 0 || age >= 5) continue;
       ctx.globalAlpha = 1 - age / 5;
@@ -274,7 +279,7 @@ export function createRenderer(canvas, water) {
         const appear = active && reaction.kind === "reborn" ? Math.min(1, 0.55 + age * 1.3) : 1;
         const x = pose.x + dip * water.gravity.x;
         const y = pose.y + dip * water.gravity.y - rise;
-        drawRotatingJelly(pose, x, y, size * appear, state.generation);
+        drawRotatingJelly(pose, x, y, size * appear, state.generation, state.jellyRgb);
         if (active) drawExpression(reaction.kind, x, y, age, sceneX, sceneY, size * appear);
       }
     } else {

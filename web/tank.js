@@ -1,7 +1,7 @@
 import { createFrameController } from "./tank-frame.js?v=desktop-rotation";
 import { setupPhoneMotion } from "./tank-motion.js?v=phone-roll";
 import { createWater } from "./tank-water.js?v=local-waves";
-import { createRenderer } from "./tank-renderer.js?v=rebirth-star";
+import { createRenderer } from "./tank-renderer.js?v=jelly-rgb";
 
 const canvas = document.querySelector("canvas");
 const status = document.querySelector("#tank-status");

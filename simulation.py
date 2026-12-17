@@ -264,6 +264,13 @@ def save(database, next_state, phase):
         upsert_tank(database, next_state, phase)
 
 
+def random_jelly_rgb(previous=None):
+    while True:
+        rgb = [80 + secrets.randbelow(161) for _ in range(3)]
+        if max(rgb) - min(rgb) >= 48 and (previous is None or math.dist(rgb, previous) >= 75):
+            return rgb
+
+
 def load(tank_dir):
     tank_dir.mkdir(parents=True, exist_ok=True)
     database = sqlite3.connect(
@@ -323,7 +330,8 @@ def load(tank_dir):
     if row is not None:
         return database, json.loads(row[0]), row[1]
 
-    initial_state = {"food": [], "satiety": 60, "eaten": 0, "jelly": swimming_pose(0)}
+    initial_state = {"food": [], "satiety": 60, "eaten": 0, "jelly": swimming_pose(0),
+                     "jellyRgb": random_jelly_rgb()}
     save(database, initial_state, 0.0)
 
     return database, initial_state, 0.0
@@ -700,7 +708,8 @@ class Handler(SimpleHTTPRequestHandler):
                 "dailyFeed": daily_feed_status(tank.database),
                 "bursts": [
                     {"x": burst["x"], "y": burst["y"], "age": round(max(0, now - burst["started"]), 3),
-                     "crushSeconds": crush_seconds, "generation": burst.get("generation", 0)}
+                     "crushSeconds": crush_seconds, "generation": burst.get("generation", 0),
+                     "jellyRgb": burst.get("jellyRgb")}
                     for burst in state.get("bursts", [])
                 ],
             }
@@ -827,7 +836,8 @@ class Handler(SimpleHTTPRequestHandler):
             )
             if ready:
                 next_state = {**state, "jelly": swimming_pose(tank.elapsed), "satiety": 60,
-                              "generation": state.get("generation", 0) + 1}
+                              "generation": state.get("generation", 0) + 1,
+                              "jellyRgb": random_jelly_rgb(state.get("jellyRgb"))}
                 save(tank.database, next_state, tank.elapsed)
                 state.update(next_state)
                 tank.shake_pressure = 0.0
@@ -889,7 +899,8 @@ class Handler(SimpleHTTPRequestHandler):
                                 next_state = {**state, "satiety": 80, "food": [*state["food"], pellet]}
                             else:
                                 burst = {"started": now, "x": jelly["x"], "y": jelly["y"],
-                                         "generation": state.get("generation", 0)}
+                                         "generation": state.get("generation", 0),
+                                         "jellyRgb": state.get("jellyRgb")}
                                 next_state = {
                                     **state, "jelly": {**jelly, "broken": True},
                                     "bursts": [*state.get("bursts", []), burst],
